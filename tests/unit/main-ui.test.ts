@@ -238,3 +238,21 @@ test("没有项目时首屏和新建对话直接进入 Agent 选择页", async (
   assert.match(navigation, /id="welcome-title"/);
   assert.match(navigation, /id="welcome-cards-label"/);
 });
+
+test("右侧画面会话键：GET/POST 会话都带 threadId，前端按 threadId 比对", async () => {
+  // 真实事故：browser_open 成功、工具卡写「右侧已打开」，但画面始终不出现。
+  // 根因：state.currentId 是会话 uuid，而 Browser Use 的会话键是 threadId（web-xxx）；
+  // 老前端拿 uuid 直接比 threadId，永远不相等 → hideDockShell。
+  const sessions = await readFile(new URL("../../src/server/routes/sessions.ts", import.meta.url), "utf8");
+  // GET 列表与 POST 创建都必须回 threadId（前端 state.sessions 两条来源都要能比对上）
+  const threadIdHits = (sessions.match(/threadId: s\.threadId|threadId: session\.threadId/g) ?? []).length;
+  assert.ok(threadIdHits >= 2, "GET 列表与 POST 创建都要返回 threadId");
+  const dock = await readClientFiles(["views/browser/browser-use.ts"]);
+  assert.match(dock, /function threadIdOf\(/);
+  assert.match(dock, /threadIdOf\(state\.currentId\) !== dockSessionId/);
+  assert.match(dock, /threadIdOf\(sessionId\) !== dockSessionId/);
+  // 守卫要先判类型：String(undefined) === "undefined" 能通过 id 正则
+  assert.match(dock, /typeof sessionId !== "string" \|\| !\/\^\[A-Za-z0-9_-\]\{1,128\}\$\//);
+  const types = await readClientFiles(["modules/types-api.ts"]);
+  assert.match(types, /threadId\?: string/);
+});

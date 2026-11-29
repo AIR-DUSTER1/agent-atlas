@@ -37,6 +37,10 @@ export async function handleSessions(res: import("node:http").ServerResponse, re
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(listSessions(userId).map((s) => ({
       id: s.id, kind: s.kind, agentProfileId: s.agentProfileId, demo: s.demo, agentId: s.agentId, projectId: s.projectId, title: s.title, createdAt: s.createdAt,
+      // threadId 是 Browser Use / job-live 的会话键（web-xxx），与 id 不同：
+      // 前端右侧画面要拿它跟工具返回的 sessionId 对齐，缺了就只能永远收起面板
+      // （真实事故：browser_open 成功、工具卡写「右侧已打开」，但画面不出现）。
+      threadId: s.threadId,
       permissionMode: s.permissionMode,
       pendingApproval: Boolean(s.pendingApproval),
       // 生成状态只能由服务端给：页面刷新后前端 state.streams 全丢，
@@ -70,7 +74,7 @@ export async function handleSessions(res: import("node:http").ServerResponse, re
         identity.deviceId,
       );
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ id: session.id, kind: session.kind, agentProfileId: session.agentProfileId, demo: session.demo, agentId: session.agentId, projectId: session.projectId, title: session.title, createdAt: session.createdAt }));
+      res.end(JSON.stringify({ id: session.id, kind: session.kind, agentProfileId: session.agentProfileId, demo: session.demo, agentId: session.agentId, projectId: session.projectId, title: session.title, createdAt: session.createdAt, threadId: session.threadId }));
     } catch (err) {
       respondBadRequest(res, req, err);
     }

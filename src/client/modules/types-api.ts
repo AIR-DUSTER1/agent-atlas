@@ -313,6 +313,11 @@ export interface Session {
    * 还原侧栏「生成中」；本地正在收流时以 state.streams 为准（两者取或）。
    */
   running?: boolean;
+  /**
+   * Browser Use / job-live 的会话键（`web-xxx`），与 `id` 不同。
+   * 右侧画面必须用它跟工具返回的 sessionId 对齐（缺了就只能永远收起面板）。
+   */
+  threadId?: string;
   permissionMode?: PermissionModeId;
   /** 服务端已无此会话（重启后仅本地残留）：只读 */
   stale?: boolean;

@@ -166,14 +166,26 @@ async function refreshJobView(): Promise<void> {
   }
 }
 
+/**
+ * 当前会话的 thread 键（Browser Use / job-live 的服务端会话 id）。
+ *
+ * `state.currentId` 是会话 uuid，而工具返回的 sessionId 是 threadId（web-xxx）——
+ * 直接比 uuid 永远不相等，右侧画面会立刻被 hideDockShell 收起
+ * （真实事故：browser_open 成功、工具卡写「右侧已打开」，画面却始终不出现）。
+ */
+function threadIdOf(sessionId: string | null | undefined): string | null {
+  if (!sessionId) return null;
+  return state.sessions.find((session) => session.id === sessionId)?.threadId ?? null;
+}
+
 async function refreshBrowserDock(): Promise<void> {
   if (jobMode) return refreshJobView();
   if (!dockSessionId || pollInFlight) return;
-  if (state.currentId !== dockSessionId) { hideDockShell(); return; }
+  if (threadIdOf(state.currentId) !== dockSessionId) { hideDockShell(); return; }
   pollInFlight = true;
   try {
     const page = await api<BrowserPageState>(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}`);
-    if (state.currentId !== dockSessionId) { hideDockShell(); return; }
+    if (threadIdOf(state.currentId) !== dockSessionId) { hideDockShell(); return; }
     showDockShell();
     applyPageState(page);
   } catch (err) {
@@ -194,7 +206,10 @@ async function refreshBrowserDock(): Promise<void> {
 
 /** 工具调用了 Browser Use：绑定当前会话并打开右侧画面。 */
 export function openBrowserDock(sessionId: string): void {
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
+  // 必须先判类型再跑正则：String(undefined) === "undefined" 恰好全是小写字母，
+  // 正则放行后 dockSessionId 变成 undefined，后续轮询/导航会拼出
+  // /api/browser/sessions/undefined/...（实测出现的真实坏请求）。
+  if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
   jobMode = false; // Browser Use 会话优先：采集画面让位，不能两个源打架
   dockSessionId = sessionId;
   lastUpdatedAt = 0;
@@ -209,7 +224,7 @@ export function openBrowserDock(sessionId: string): void {
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
   });
-  if (state.currentId !== sessionId) { hideDockShell(); return; }
+  if (threadIdOf(state.currentId) !== sessionId) { hideDockShell(); return; }
   $("main")?.classList.add("browser-open");
   void refreshBrowserDock();
   startPolling();
@@ -337,7 +352,7 @@ export function bindBrowserDock(): void {
       if (sessionId !== jobBoundSession) { jobMode = false; hideDockShell(); }
       return;
     }
-    if (typeof sessionId !== "string" || sessionId !== dockSessionId) { hideDockShell(); return; }
+    if (typeof sessionId !== "string" || threadIdOf(sessionId) !== dockSessionId) { hideDockShell(); return; }
     showDockShell();
     void refreshBrowserDock();
     startPolling();
