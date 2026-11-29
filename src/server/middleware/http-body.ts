@@ -5,7 +5,7 @@
  * 「丢弃式排水」是此处最要紧的契约（踩坑见函数内注释）。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isResourceBusyError } from "./runtime/resource-gauge.js";
+import { isResourceBusyError } from "../runtime/resource-gauge.js";
 
 /** 单次请求体字节数上限：聊天消息 + 附件 base64 正常都在 1MB 内；文件上传另有 12MB 白名单 */
 export const BODY_MAX_BYTES = 2_000_000;

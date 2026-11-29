@@ -9,7 +9,15 @@ import {
   closeBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
   openBrowser,
 } from "../browser-use.js";
-import { parsedJsonOf, BodyTooLargeError, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, BodyTooLargeError, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 门控 schema：url 消息与「请输入要访问的网址」契约逐字一致（空字符串放行给路由继续拦）。
+export const browserNavigateBodySchema = z.object({
+  url: z.string({ error: "请输入要访问的网址" }).optional(),
+}).passthrough();
+// close 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
+export const browserCloseBodySchema = z.object({}).passthrough();
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {

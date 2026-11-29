@@ -5,6 +5,18 @@
  * 限流用 limits.ts，停不下来的部分轮也入档。协议坑（done 是兜底写的，不进事件循环）见内。
  */
 import { config } from "../../config.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：对话/恢复入口的字段形状；message 内容、decision 结构的语义
+// 校验在图与 HITL 层（宽容降级语义保留），schema 只声明形状。useKnowledge 经
+// configurable 通道控制 retrieve_docs 门控（tools-rag.ts）。
+export const chatBodySchema = z.object({
+  sessionId: z.unknown().optional(), message: z.unknown().optional(), files: z.unknown().optional(),
+  headless: z.unknown().optional(), useKnowledge: z.unknown().optional(),
+}).passthrough();
+export const resumeBodySchema = z.object({
+  sessionId: z.unknown().optional(), decision: z.unknown().optional(), choice: z.unknown().optional(),
+}).passthrough();
 import { runGraphEvents } from "../stream.js";
 import { mockRun } from "../mock.js";
 import { assertChatInterval, acquireSessionSlot, acquireSessionSlotEventually } from "../limits.js";

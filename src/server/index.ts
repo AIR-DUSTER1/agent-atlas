@@ -28,14 +28,14 @@ import { handleGetRouting, handleSaveRouting, handleTestRouting } from "./routes
 import { handleGetTracing, handleSaveTracing } from "./routes/tracing.js";
 import { configureRoutingBreaker, configureRoutingVectorFinder } from "../routing/state.js";
 import { CircuitBreaker } from "./runtime/circuit-breaker.js";
-import { isAuthEnabled, verifyMetricsAuth, verifyRequestAuth } from "./auth.js";
+import { isAuthEnabled, verifyMetricsAuth, verifyRequestAuth } from "./middleware/auth.js";
 import { adoptBearerIdentity, ensureDeviceIdentity, ensureDeviceSession, requireDeviceIdentity, isAdminRequest } from "./security/device.js";
 import { userIdentityForRequest } from "./security/device.js";
 import { initializePostgres, closePostgres, isPostgresBackend } from "./persistence/postgres.js";
 import { ensureBootstrapAdmin, ensureBootstrapAdminPassword } from "./persistence/accounts.js";
-import { enterUserContext, localUserContext } from "./user-context.js";
-import { applySecurityHeaders, checkSameOrigin, respondForbidden, respondUnauthorized } from "./http-guard.js";
-import { readBody, respondBadRequest, BodyTooLargeError } from "./http-body.js";
+import { enterUserContext, localUserContext } from "./middleware/user-context.js";
+import { applySecurityHeaders, checkSameOrigin, respondForbidden, respondUnauthorized } from "./middleware/http-guard.js";
+import { readBody, respondBadRequest, BodyTooLargeError } from "./middleware/http-body.js";
 import { serveStatic } from "./static.js";
 import { handleHealthz, handleReadyz } from "./health.js";
 import { lifecycle } from "./lifecycle.js";
@@ -111,7 +111,7 @@ import { loadMcpTools, mcpApprovalDescriptions } from "./mcp-tools.js";
 import { createAdaptorServer } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { refreshMcpTools } from "./mcp-refresh.js";
-import { AUTH_ENABLED, HOST, PORT } from "./http-context.js";
+import { AUTH_ENABLED, HOST, PORT } from "./middleware/http-context.js";
 
 // 生产镜像自检：必须在迁移、加载用户配置和监听端口之前完成。
 // 该分支只输出结构化结果；任何失败都以非 0 退出，避免坏镜像被编排器上线。

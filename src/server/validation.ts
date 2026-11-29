@@ -9,11 +9,13 @@ import type { Context } from "hono";
 import type { IncomingMessage } from "node:http";
 import { zValidator } from "@hono/zod-validator";
 import type { ZodType } from "zod";
-import { BODY_MAX_BYTES, readBody, cacheParsedJson } from "./http-body.js";
+import { BODY_MAX_BYTES, readBody, cacheParsedJson } from "./middleware/http-body.js";
 
 export interface JsonBodyOptions {
   /** 坏 JSON 以外的校验失败提示；默认取第一条 zod issue 的中文消息 */
   message?: string;
+  /** 体积上限覆盖：默认 2MB；文件上传等白名单路由单独放宽（如 12MB） */
+  maxBytes?: number;
 }
 
 /** 从上下文取 jsonBody 中间件解析后的请求体（未经过 jsonBody 的路由返回 undefined）。 */
@@ -38,7 +40,7 @@ export function jsonBody<T>(schema: ZodType<T>, options: JsonBodyOptions = {}) {
 
   return async (c: Context, next: () => Promise<void>): Promise<Response | void> => {
     const req = (c.env as { incoming: IncomingMessage }).incoming;
-    const raw = await readBody(req);
+    const raw = await readBody(req, options.maxBytes);
     // zValidator 读取 c.req.raw.body；用已限额的原生 body 替换，避免再次触碰流。
     c.req.raw = new Request(c.req.raw.url, {
       method: c.req.method,

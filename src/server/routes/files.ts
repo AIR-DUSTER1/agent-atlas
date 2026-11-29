@@ -4,7 +4,20 @@
  * 授权与内容安全都收敛在 files.ts 内（assertAuthorized / 二进制检测 / SKIPPED_DIRS）；
  * 上传单独放宽请求体到 12MB（图片走 dataURL，体积比文本大）。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：路径类字段缺省走默认根目录（宽容降级，不在 schema 拦 400）。
+export const fsListBodySchema = z.object({ path: z.unknown().optional() }).passthrough();
+export const fsSearchBodySchema = z.object({ query: z.unknown().optional() }).passthrough();
+export const fsReadBodySchema = z.object({ path: z.unknown().optional() }).passthrough();
+export const fsOpenRemoteBodySchema = z.object({ path: z.unknown().optional() }).passthrough();
+// 门控 schema：消息与路由自身「参数不完整（name / content）」契约逐字一致；12MB 上限由 app.ts 以 maxBytes 放宽。
+export const uploadBodySchema = z.object({
+  name: z.string({ error: "参数不完整（name / content）" }).optional(),
+  content: z.string({ error: "参数不完整（name / content）" }).optional(),
+  image: z.unknown().optional(),
+}).passthrough();
 import { listDir, searchFiles, readFileAuthorized, openRemoteRoot, storeUpload } from "../files.js";
 import { listProjects } from "../projects.js";
 

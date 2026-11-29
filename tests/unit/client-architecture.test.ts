@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { computeInlineScriptHashes } from "../../scripts/csp-integrity.js";
 import { CSP_SCRIPT_HASHES } from "../../src/server/csp-hashes.js";
-import { SECURITY_HEADERS } from "../../src/server/http-guard.js";
+import { SECURITY_HEADERS } from "../../src/server/middleware/http-guard.js";
 import { readClientIndexHtml } from "../helpers/client-html.js";
 
 const ROOT = join(fileURLToPath(new URL("../../", import.meta.url)));

@@ -4,13 +4,28 @@
  * 新建会话语义：{ kind: "agent" }（默认）/ { kind: "demo", demo: 1-4 }
  * / { kind: "external", agentId } / { kind: "estate" } / { kind: "job" }；兼容旧 { demo: N }。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 门控 schema：mode 消息与路由 400 契约逐字一致（集成测试断言 /mode 必须是/）。
+export const permissionBodySchema = z.object({
+  mode: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]], {
+    error: "mode 必须是 " + PERMISSION_MODES.join(" / ") + " 之一",
+  }),
+}).passthrough();
+// cleanup / compact / stop 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
+export const sessionOpBodySchema = z.object({}).passthrough();
+// 请求体 schema（终态声明）：会话创建的 kind 分支与宽容兼容语义在路由层，schema 只声明形状。
+export const createSessionBodySchema = z.object({
+  kind: z.unknown().optional(), demo: z.unknown().optional(), projectId: z.unknown().optional(),
+  title: z.unknown().optional(), agentId: z.unknown().optional(),
+}).passthrough();
 import { createSession, deleteSession, getSessionForUser, isDemo, listSessions, getTurnHistory, updatePermissionMode, type Session, type TurnRecord } from "../sessions.js";
 import { requireUserIdentity } from "../security/device.js";
 import { closeBrowserSession } from "../browser-use.js";
 import { getActiveProjectId } from "../projects.js";
 import { compactSession } from "../compaction.js";
-import { isPermissionMode, PERMISSION_MODES } from "../../agent/permission.js";
+import { isPermissionMode, PERMISSION_MODES, type PermissionMode } from "../../agent/permission.js";
 import { writeAudit } from "../audit.js";
 import { isSessionRunning, stopRun } from "../run-registry.js";
 

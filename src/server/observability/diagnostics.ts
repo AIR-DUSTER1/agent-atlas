@@ -10,7 +10,7 @@ import { auditHealthReport } from "../audit.js";
 import { CONFIG_SCHEMA_VERSION, configSecretsState } from "../config-store.js";
 import { readinessSnapshot } from "../health.js";
 import { BUILD_INFO } from "../build-info.js";
-import { isAuthEnabled } from "../auth.js";
+import { isAuthEnabled } from "../middleware/auth.js";
 import { checkpointHealthReport, CHECKPOINT_SCHEMA_VERSION } from "../../checkpoint.js";
 import { journalHealthReport, JOURNAL_SCHEMA_VERSION } from "../session-store.js";
 import { getRagPublic, ragRuntimeSnapshot } from "../rag.js";

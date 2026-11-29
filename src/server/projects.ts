@@ -13,7 +13,7 @@ import { resolve, basename, join } from "node:path";
 import { PROJECT_ROOT, authorizeRoot, unauthorizeRoot } from "./files.js";
 import { readConfig, mergeConfig } from "./config-store.js";
 import { isPostgresBackend, withUserTransaction } from "./persistence/postgres.js";
-import { runWithUserContext, userContextOrLocal } from "./user-context.js";
+import { runWithUserContext, userContextOrLocal } from "./middleware/user-context.js";
 
 const run = promisify(execFile);
 const CLOUD_DIR = join(PROJECT_ROOT, ".setting", "cloud");

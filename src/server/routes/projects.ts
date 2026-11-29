@@ -3,12 +3,21 @@
  * ============================================================
  * 删除项目时同时把该项目下的会话挪回 default（moveSessions 动态 import 已收敛为顶层）。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 addProject / setActiveProject 入参一致；
+// 「多用户模式下只有管理员…」等语义校验在路由/服务层并被测试锁定。
+export const addProjectBodySchema = z.object({
+  name: z.unknown().optional(), type: z.unknown().optional(), path: z.unknown().optional(),
+  url: z.unknown().optional(),
+}).passthrough();
+export const activeProjectBodySchema = z.object({ id: z.unknown().optional() }).passthrough();
 import { listProjects, getActiveProjectId, setActiveProject, addProject, deleteProject, refreshCloudProject } from "../projects.js";
 import { moveSessions } from "../sessions.js";
 import { writeAudit } from "../audit.js";
 import { DirectoryPickerBusyError, pickDirectory } from "../directory-picker.js";
-import { userContextOrLocal } from "../user-context.js";
+import { userContextOrLocal } from "../middleware/user-context.js";
 import { isPostgresBackend } from "../persistence/postgres.js";
 import { isAdminRequest } from "../security/device.js";
 

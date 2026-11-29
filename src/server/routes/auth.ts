@@ -8,8 +8,8 @@
  */
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readBody } from "../http-body.js";
-import { isAuthEnabled } from "../auth.js";
+import { readBody } from "../middleware/http-body.js";
+import { isAuthEnabled } from "../middleware/auth.js";
 import {
   clearSessionCookieOnResponse, issueRenewedSession, issueSession, revokeSession, sessionFromRequest,
   sessionTtlHours, setSessionCookie, verifySessionToken, verifySessionRequest,
@@ -33,7 +33,7 @@ import {
 } from "../persistence/accounts.js";
 import { isPostgresBackend } from "../persistence/postgres.js";
 import { deviceFromRequest } from "../security/device.js";
-import { runWithUserContext } from "../user-context.js";
+import { runWithUserContext } from "../middleware/user-context.js";
 
 function writeJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", ...headers });

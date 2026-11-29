@@ -2,7 +2,7 @@
  * routes/observability.ts — /metrics 与 /api/diagnostics 响应层
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readBody } from "../http-body.js";
+import { readBody } from "../middleware/http-body.js";
 import { clientIp, FailureRateLimiter } from "../security/rate-limit.js";
 import { incCounter } from "../observability/metrics.js";
 import { log } from "../logging.js";

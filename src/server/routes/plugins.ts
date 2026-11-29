@@ -6,7 +6,11 @@
  * PATCH /api/plugins/:id          只切换 enabled，不碰插件自身配置
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：插件开关只读 enabled；插件 id 合法性在服务层。
+export const pluginEnabledBodySchema = z.object({ enabled: z.unknown().optional() }).passthrough();
 import { getPluginSettings, setPluginEnabled } from "../plugin-settings.js";
 import { bumpConfigVersion } from "../sessions.js";
 import { closeAllBrowserSessions } from "../browser-use.js";

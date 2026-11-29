@@ -10,7 +10,18 @@
  * 扫描/匹配逻辑在 skills.ts；这里只做 HTTP 形状与中文错误。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 saveSkill / importSkillFiles 入参一致；
+// 「技能标识（文件名）不能为空」等语义校验在服务层并被测试锁定。
+export const skillBodySchema = z.object({
+  id: z.unknown().optional(), name: z.unknown().optional(), description: z.unknown().optional(),
+  triggers: z.unknown().optional(), body: z.unknown().optional(), enabled: z.unknown().optional(),
+}).passthrough();
+export const skillImportBodySchema = z.object({
+  files: z.unknown().optional(), overwrite: z.unknown().optional(),
+}).passthrough();
 import { deleteSkill, importSkillFiles, listSkills, saveSkill, setSkillEnabled, SKILLS_DIR } from "../../skills.js";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

@@ -8,7 +8,14 @@
  * 安全边界动作：audit 记备份创建与恢复（条数/文件数，不含内容）。
  * 恢复只写磁盘不动内存单例 —— 响应里带「需重启」提示由前端转达。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 门控 schema：错误消息与路由自身的 400 契约逐字一致（name 缺失/非字符串都拦在同一文案，
+// 空字符串放行给路由继续拦），schema 先拦不改变响应文本。
+export const restoreBodySchema = z.object({
+  name: z.string({ error: "缺少备份名（name）" }).optional(),
+}).passthrough();
 import { createBackup, listBackups, restoreBackup } from "../backup.js";
 import { writeAudit } from "../audit.js";
 

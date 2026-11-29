@@ -17,7 +17,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { UNAUTHORIZED_MSG } from "./auth.js";
-import { CSP_SCRIPT_HASHES } from "./csp-hashes.js";
+import { CSP_SCRIPT_HASHES } from "../csp-hashes.js";
 
 /** GET/HEAD 属幂等只读，不做同源检验（页面加载/静态资源/GET API） */
 function isIdempotent(method: string | undefined): boolean {

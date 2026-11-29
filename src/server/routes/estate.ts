@@ -4,7 +4,15 @@
  * getEstatePublic 会真正探测一次 beike --version（毫秒级），必须 await 再回 200；
  * CLI 安装是分钟级任务：POST 只启动后台任务并返回 202，GET /api/estate/install 轮询状态。
  */
-import { parsedJsonOf, respondBadRequest, BodyTooLargeError } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest, BodyTooLargeError } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 门控 schema：apiKey 消息与路由自身 400 契约逐字一致（空字符串放行给路由继续拦）。
+export const beikeKeyBodySchema = z.object({
+  apiKey: z.string({ error: "apiKey 不能为空：登录贝壳获取页面显示的完整凭证后粘贴" }).optional(),
+}).passthrough();
+// install / login 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
+export const beikeOpBodySchema = z.object({}).passthrough();
 import { getEstatePublic, installBeike, saveBeikeKey, startBeikeLogin } from "../estate.js";
 import { createBeikeInstallCoordinator } from "../estate-install-job.js";
 import { readEstateExport } from "../estate-workbook.js";

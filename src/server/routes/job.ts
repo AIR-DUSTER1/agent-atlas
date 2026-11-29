@@ -15,7 +15,17 @@
  *  - 所有错误转中文 400，前端直接展示。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf, respondBadRequest, BodyTooLargeError } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest, BodyTooLargeError } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：platform 未知平台的错误消息含实际值（插值），schema 拦不了
+// 同文案，保持宽容降级由路由层报错；dataDir 语义校验在服务层。
+export const jobConfigBodySchema = z.object({ dataDir: z.unknown().optional() }).passthrough();
+export const jobPlatformBodySchema = z.object({ platform: z.unknown().optional() }).passthrough();
+// 门控 schema：url 消息与「请输入要访问的网址」契约逐字一致（空字符串放行给路由继续拦）。
+export const jobNavigateBodySchema = z.object({
+  url: z.string({ error: "请输入要访问的网址" }).optional(),
+}).passthrough();
 import { diagnoseJobs, doctorJob, getJobPublic, saveJobConfig, startLogin, JOB_PLATFORMS, type JobPlatform } from "../job.js";
 import { navigateJobLivePage } from "../job-browser.js";
 import { getJobLiveScreenshot, pollJobLiveView } from "../job-live.js";

@@ -12,7 +12,19 @@
  * 连接与协议在 server/mcp.ts；这里只做 HTTP 形状与中文错误。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 normalizeServer / importEntries 读取字段一致；
+// 「MCP server 配置不完整」等语义校验在服务层并被测试锁定。
+export const mcpServerBodySchema = z.object({
+  id: z.unknown().optional(), name: z.unknown().optional(), command: z.unknown().optional(),
+  args: z.unknown().optional(), env: z.unknown().optional(), cwd: z.unknown().optional(),
+  enabled: z.unknown().optional(),
+}).passthrough();
+// 导入体可能是数组或 { mcpServers } / { servers }（importEntries 双形态），schema 必须放行数组
+export const mcpImportBodySchema = z.unknown();
+export const mcpToggleBodySchema = z.object({ enabled: z.unknown().optional() }).passthrough();
 import {
   deleteMcpServer, importMcpServers, isMcpEnabled, listMcpStatus,
   saveMcpServer, setMcpEnabled, testMcpServer, updateMcpServer,

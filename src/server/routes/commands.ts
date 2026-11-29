@@ -9,7 +9,14 @@
  * 校验与持久化都在 server/commands.ts；这里只做 HTTP 形状与中文错误。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与服务层 validate 的读取字段一致；「命令名不能为空」等
+// 语义校验在服务层并被测试锁定，路由层不重复校验。
+export const commandBodySchema = z.object({
+  name: z.unknown().optional(), template: z.unknown().optional(), description: z.unknown().optional(),
+}).passthrough();
 import { createCommand, deleteCommand, listCommands, updateCommand } from "../commands.js";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

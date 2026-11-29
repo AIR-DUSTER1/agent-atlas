@@ -8,12 +8,21 @@
  * POST /api/memory/reindex         重建当前 Agent 的向量索引
  * GET  /api/memory/status           Provider、本地存储与语义索引状态
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 MemoryConfigPatch 顶层字段一致；
+// 记忆配置的语义校验（provider 合法性、preset 白名单）在服务层并被测试锁定。
+export const memoryConfigBodySchema = z.object({
+  activeProvider: z.unknown().optional(), personalization: z.unknown().optional(),
+  local: z.unknown().optional(), http: z.unknown().optional(),
+}).passthrough();
+export const memoryReindexBodySchema = z.object({ profileId: z.unknown().optional() }).passthrough();
 import { writeAudit } from "../audit.js";
 import { memorySlot } from "../../memory/slot.js";
 import { localMemoryStoreStatus, readLocalRecords } from "../../memory/providers/local-store.js";
 import { isMemoryProfileId, memoryScope } from "../../memory/scope.js";
-import { userContextOrLocal } from "../user-context.js";
+import { userContextOrLocal } from "../middleware/user-context.js";
 import {
   configureSemanticMemory,
   embedTexts,

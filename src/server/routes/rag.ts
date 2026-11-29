@@ -4,7 +4,25 @@
  * 真实的向量存储与 embedding 由外部服务完成（契约见 src/server/rag.ts）；
  * getRagPublic 是 async 导出函数，**必须 await** 再 stringify（§5.5 老 JSON 坑）。
  */
-import { parsedJsonOf, respondBadRequest, BodyTooLargeError } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest, BodyTooLargeError } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 rag.ts 服务入参一致；连接/路径授权等语义校验在服务层。
+export const ragConfigBodySchema = z.object({
+  baseURL: z.unknown().optional(), apiKey: z.unknown().optional(),
+  collection: z.unknown().optional(), topK: z.unknown().optional(),
+}).passthrough();
+export const ragTestBodySchema = z.object({
+  baseURL: z.unknown().optional(), apiKey: z.unknown().optional(),
+}).passthrough();
+export const ragIngestBodySchema = z.object({
+  path: z.unknown().optional(), name: z.unknown().optional(), content: z.unknown().optional(),
+}).passthrough();
+export const ragSearchBodySchema = z.object({
+  query: z.unknown().optional(), topK: z.unknown().optional(),
+}).passthrough();
+// clear 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
+export const ragClearBodySchema = z.object({}).passthrough();
 import { getRagPublic, saveRagConfig, testRagConnection, searchRag, ingestFolder, ingestText, deleteRagDoc, clearRag } from "../rag.js";
 
 export async function handleGetRag(res: import("node:http").ServerResponse): Promise<void> {
