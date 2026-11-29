@@ -248,9 +248,11 @@ test("右侧画面会话键：GET/POST 会话都带 threadId，前端按 threadI
   const threadIdHits = (sessions.match(/threadId: s\.threadId|threadId: session\.threadId/g) ?? []).length;
   assert.ok(threadIdHits >= 2, "GET 列表与 POST 创建都要返回 threadId");
   const dock = await readClientFiles(["views/browser/browser-use.ts"]);
-  assert.match(dock, /function threadIdOf\(/);
-  assert.match(dock, /threadIdOf\(state\.currentId\) !== dockSessionId/);
-  assert.match(dock, /threadIdOf\(sessionId\) !== dockSessionId/);
+  // 两把键（会话 uuid / threadId）任一匹配即同一会话：只认 threadId 会让 mock 与
+  // 旧数据下的右侧画面永远收起；只认 uuid 则真实链路永远不相等。
+  assert.match(dock, /function sameSession\(/);
+  assert.match(dock, /sameSession\(state\.currentId, dockSessionId\)/);
+  assert.match(dock, /sameSession\(sessionId, dockSessionId\)/);
   // 守卫要先判类型：String(undefined) === "undefined" 能通过 id 正则
   assert.match(dock, /typeof sessionId !== "string" \|\| !\/\^\[A-Za-z0-9_-\]\{1,128\}\$\//);
   const types = await readClientFiles(["modules/types-api.ts"]);

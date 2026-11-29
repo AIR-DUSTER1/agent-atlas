@@ -155,9 +155,10 @@ test("右侧 Browser Use 面板、样式与工具卡增强已接线", async () =
   assert.match(dockVue, /id="browser-dock-close"[^>]*aria-label="关闭 Browser Use 浏览器"/);
   assert.match(dockVue, /id="browser-dock-state"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(main, /renderBrowserInToolCard/);
-  // 会话隔离比对必须用 threadId：state.currentId 是会话 uuid，工具返回的 sessionId 是
-  // threadId（web-xxx），直接比 uuid 永远不相等 → 右侧画面永远不出现（真实事故）。
-  assert.match(view, /threadIdOf\(state\.currentId\) !== sessionId/);
+  // 会话隔离比对必须同时认两把键：state.currentId 是会话 uuid，工具返回的 sessionId
+  // 通常是 threadId（web-xxx），但 mock/旧数据可能给会话 id —— 只认一把会让画面永远收起。
+  assert.match(view, /function sameSession\(/);
+  assert.match(view, /sameSession\(state\.currentId, sessionId\)/);
   assert.match(serverIndex, /\/api\/browser\/status/);
   assert.match(serverIndex, /guardBrowserSession/);
 });
