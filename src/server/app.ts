@@ -12,7 +12,6 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Hono } from "hono";
-import { z } from "zod";
 import type { Context, MiddlewareHandler } from "hono";
 import { streamSSE } from "hono/streaming";
 import { HTTPException } from "hono/http-exception";
@@ -22,13 +21,13 @@ import {
   handleAuthMe, handleAuthPassword, handleAuthRenew, handleAuthStatus, handleClearLocalLock,
   handleLocalLockStatus, handlePasswordLogin, handleSetLocalLock,
 } from "./routes/auth.js";
-import { verifyMetricsAuth, verifyRequestAuth } from "./auth.js";
+import { verifyMetricsAuth, verifyRequestAuth } from "./middleware/auth.js";
 import { authFailureLimiter, clientIp } from "./security/rate-limit.js";
 import {
   adoptBearerIdentity, ensureDeviceIdentity, ensureDeviceSession, isAdminRequest,
   requireDeviceIdentity, userIdentityForRequest,
 } from "./security/device.js";
-import { applySecurityHeaders, checkSameOrigin, respondForbidden, respondUnauthorized } from "./http-guard.js";
+import { applySecurityHeaders, checkSameOrigin, respondForbidden, respondUnauthorized } from "./middleware/http-guard.js";
 import { writeAudit } from "./audit.js";
 import { log, newRequestId } from "./logging.js";
 import { handleHealthz, handleReadyz } from "./health.js";
@@ -37,28 +36,36 @@ import { handleStats } from "./routes/stats.js";
 import { isPostgresBackend } from "./persistence/postgres.js";
 import { ensureProjectsLoaded } from "./projects.js";
 import { ensureUserSessions, getSessionByThreadForUser } from "./sessions.js";
-import { enterUserContext, localUserContext } from "./user-context.js";
+import { enterUserContext, localUserContext } from "./middleware/user-context.js";
 import { incCounter, incGauge, metricPath, observeHistogram } from "./observability/metrics.js";
 import { lifecycle } from "./lifecycle.js";
-import { BodyTooLargeError, respondBadRequest } from "./http-body.js";
+import { BodyTooLargeError, respondBadRequest } from "./middleware/http-body.js";
 import { serveStatic } from "./static.js";
+import {
+  activateBodySchema, gatewayModelsBodySchema, modelBodySchema, providerBodySchema, reasoningBodySchema,
+} from "./routes/config.js";
 import {
   handleActivate, handleAddModel, handleAddProvider, handleDeleteModel, handleDeleteProvider,
   handleGetApiConfig, handleModels, handleSetReasoning, handleUpdateModel, handleUpdateProvider,
 } from "./routes/config.js";
 import { handleGetTracing, handleSaveTracing } from "./routes/tracing.js";
+import { tracingBodySchema } from "./routes/tracing.js";
 import {
   handleDeleteCommand, handleListCommands, handleSaveCommand, handleUpdateCommand,
 } from "./routes/commands.js";
+import { commandBodySchema } from "./routes/commands.js";
 import {
   handleDeleteSkill, handleImportSkills, handleListSkills, handleSaveSkill, handleSetSkillEnabled,
 } from "./routes/skills.js";
+import { skillBodySchema, skillImportBodySchema } from "./routes/skills.js";
 import {
   handleDeleteMcp, handleImportMcp, handleListMcp, handleSaveMcp, handleSetMcpEnabled,
   handleTestMcp, handleUpdateMcp,
 } from "./routes/mcp.js";
+import { mcpImportBodySchema, mcpServerBodySchema, mcpToggleBodySchema } from "./routes/mcp.js";
 import { refreshMcpTools } from "./mcp-refresh.js";
 import { handleCreateBackup, handleListBackups, handleRestoreBackup } from "./routes/backup.js";
+import { restoreBodySchema } from "./routes/backup.js";
 import {
   createUserBodySchema, createUserTokenBodySchema, handleCreateUser, handleCreateUserToken,
   handleDeleteUser, handleListUserTokens, handleListUsers, handleResetUserPassword,
@@ -68,46 +75,64 @@ import {
   handleCleanupSessions, handleCompactSession, handleDeleteSession, handleExportSession,
   handleSessionPermission, handleSessions, handleStopSession, handleTranscript,
 } from "./routes/sessions.js";
+import {
+  createSessionBodySchema, permissionBodySchema, sessionOpBodySchema,
+} from "./routes/sessions.js";
 import { handleListPlugins, handleSetPluginEnabled } from "./routes/plugins.js";
+import { pluginEnabledBodySchema } from "./routes/plugins.js";
 import { handleGetRouting, handleSaveRouting, handleTestRouting } from "./routes/routing.js";
+import { routingBodySchema, routingTestBodySchema } from "./routes/routing.js";
 import {
   handleCreateSubagent, handleDeleteSubagent, handleListSubagents, handleUpdateSubagent,
 } from "./routes/subagents.js";
+import { subagentBodySchema } from "./routes/subagents.js";
 import {
   handleAddProject, handleDeleteProject, handleListProjects, handlePickProjectDirectory,
   handleRefreshProject, handleSetActiveProject,
 } from "./routes/projects.js";
+import { activeProjectBodySchema, addProjectBodySchema } from "./routes/projects.js";
 import { handleFsList, handleFsOpenRemote, handleFsRead, handleFsSearch, handleUpload } from "./routes/files.js";
+import {
+  fsListBodySchema, fsOpenRemoteBodySchema, fsReadBodySchema, fsSearchBodySchema, uploadBodySchema,
+} from "./routes/files.js";
 import {
   handleClearRag, handleDeleteRagDoc, handleGetRag, handleIngest, handleRagSearch,
   handleSaveRagConfig, handleTestRag,
 } from "./routes/rag.js";
+import {
+  ragClearBodySchema, ragConfigBodySchema, ragIngestBodySchema, ragSearchBodySchema, ragTestBodySchema,
+} from "./routes/rag.js";
 import { handleEstateExport, handleGetBeikeInstall, handleGetEstate, handleSaveBeikeKey, handleStartBeikeInstall, handleStartBeikeLogin } from "./routes/estate.js";
+import { beikeKeyBodySchema, beikeOpBodySchema } from "./routes/estate.js";
 import { handleGetJob, handleJobBrowserNavigate, handleJobBrowserScreenshot, handleJobBrowserView, handleJobDiagnose, handleJobDoctor, handleJobLogin, handleSaveJob } from "./routes/job.js";
+import { jobConfigBodySchema, jobNavigateBodySchema, jobPlatformBodySchema } from "./routes/job.js";
 import {
   handleBrowserClose, handleBrowserNavigate, handleBrowserScreenshot, handleBrowserState, handleBrowserStatus,
 } from "./routes/browser-use.js";
-import { handleChat, handleResume } from "./routes/chat.js";
+import { browserCloseBodySchema, browserNavigateBodySchema } from "./routes/browser-use.js";
+import { chatBodySchema, handleChat, handleResume, resumeBodySchema } from "./routes/chat.js";
 import { handleStaticMap } from "./map-static.js";
 import {
   handleAddExternalAgent, handleDeleteExternalAgent, handleListExternalAgents, handleUpdateExternalAgent,
 } from "./routes/external.js";
-import { parsedJsonOf } from "./http-body.js";
+import { externalAgentBodySchema, externalAgentUpdateBodySchema } from "./routes/external.js";
+import { parsedJsonOf } from "./middleware/http-body.js";
 import { jsonBody } from "./validation.js";
-import { BODY_MAX_BYTES, cacheParsedJson, readBody } from "./http-body.js";
 import {
   handleGetMemoryConfig, handleMemoryStatus, handleReindexMemory, handleTestEmbeddingMemory,
   handleTestMemory, handleUpdateMemoryConfig,
 } from "./routes/memory.js";
+import { memoryConfigBodySchema, memoryReindexBodySchema } from "./routes/memory.js";
 import {
   handleConfirmMemory, handleDeleteMemory, handleExportMemories, handleImportMemories,
   handleListMemories, handleListMemoryCandidates, handleRejectMemory,
 } from "./routes/memories.js";
-import { AUTH_ENABLED, EXPOSED_NOAUTH_ERR, LOOPBACK_HOST, PORT } from "./http-context.js";
+import { memoriesImportBodySchema } from "./routes/memories.js";
+import { AUTH_ENABLED, EXPOSED_NOAUTH_ERR, LOOPBACK_HOST, PORT } from "./middleware/http-context.js";
 
 // 「响应已直写」标记统一在 already-sent.ts（M2 的 validation.ts 也要用）。
-import { alreadySent } from "./already-sent.js";
-import { asServerResponse, CapturingResponse, SseResponseCapture } from "./response-capture.js";
+import { alreadySent } from "./middleware/already-sent.js";
+import { asServerResponse, CapturingResponse, SseResponseCapture } from "./middleware/response-capture.js";
 
 type RawGate = (req: IncomingMessage, res: ServerResponse, pathname: string) => boolean | Promise<boolean>;
 
@@ -493,16 +518,9 @@ export function createApp(): Hono<AppEnv> {
   }));
 
   // ── 15c. M2 批次 3（模型配置域）：原生挂载；dispatch.ts 对应分支已摘除 ──
-  // jsonRaw：路由层统一 readBody + JSON.parse（413 / SyntaxError 语义不变，经 app.onError），
-  // handler 用 parsedJsonOf(req) 取解析值。服务层（settings-crud）仍是带测试的中文校验边界，
-  // 路由层不重复 schema，避免消息漂移；zod schema 化随服务层校验合并推进（agent-wiki M2 记录）。
-  const jsonRawFor = (maxBytes?: number): MiddlewareHandler<AppEnv> => async (c, next) => {
-    // 路由层统一 readBody + JSON.parse（413 / SyntaxError 语义不变，经 app.onError）
-    const rawBody = await readBody(c.env.incoming, maxBytes);
-    cacheParsedJson(c.env.incoming, JSON.parse(rawBody || "{}"));
-    await next();
-  };
-  const jsonRaw = jsonBody(z.object({}).passthrough());
+  // 路由统一 jsonBody(schema)：官方 zValidator 包在 readBody 之后（validation.ts，保住
+  // 2MB 上限与排水语义），schema 在各路由文件声明——形状层只声明字段，门控层的错误消息
+  // 与路由自身 400 契约逐字一致；语义校验仍在服务层（中文契约被测试锁定，agent-wiki M2）。
   // 用户管理端点在 file 后端必须保持 404；不能先让 schema 解析把坏请求变成 400。
   const usersBackendGate: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (isPostgresBackend()) {
@@ -514,31 +532,31 @@ export function createApp(): Hono<AppEnv> {
   // config 域 handler 的参数序是 (res, req[, id, mid])，与 raw() 的 (req, res) 相反，全部用 lambda 显式写。
   const withBody = (fn: (c: AppContext) => Promise<void>) => captured(fn);
   app.get("/api/config", withBody(async (c) => { await handleGetApiConfig(c.env.outgoing); }));
-  app.post("/api/config/providers", jsonRaw, withBody(async (c) => { await handleAddProvider(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/config/providers/:id", jsonRaw, withBody(async (c) => { await handleUpdateProvider(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/config/providers", jsonBody(providerBodySchema), withBody(async (c) => { await handleAddProvider(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/config/providers/:id", jsonBody(providerBodySchema), withBody(async (c) => { await handleUpdateProvider(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.delete("/api/config/providers/:id", withBody(async (c) => { await handleDeleteProvider(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/config/providers/:id/models", jsonRaw, withBody(async (c) => { await handleAddModel(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/config/providers/:id/models/:mid", jsonRaw, withBody(async (c) => { await handleUpdateModel(c.env.outgoing, c.env.incoming, c.req.param("id") as string, c.req.param("mid") as string); }));
+  app.post("/api/config/providers/:id/models", jsonBody(modelBodySchema), withBody(async (c) => { await handleAddModel(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/config/providers/:id/models/:mid", jsonBody(modelBodySchema), withBody(async (c) => { await handleUpdateModel(c.env.outgoing, c.env.incoming, c.req.param("id") as string, c.req.param("mid") as string); }));
   app.delete("/api/config/providers/:id/models/:mid", withBody(async (c) => { await handleDeleteModel(c.env.outgoing, c.env.incoming, c.req.param("id") as string, c.req.param("mid") as string); }));
-  app.post("/api/config/reasoning", jsonRaw, withBody(async (c) => { await handleSetReasoning(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/config/activate", jsonRaw, withBody(async (c) => { await handleActivate(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/models", jsonRaw, withBody(async (c) => { await handleModels(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/config/reasoning", jsonBody(reasoningBodySchema), withBody(async (c) => { await handleSetReasoning(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/config/activate", jsonBody(activateBodySchema), withBody(async (c) => { await handleActivate(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/models", jsonBody(gatewayModelsBodySchema), withBody(async (c) => { await handleModels(c.env.outgoing, c.env.incoming); }));
   app.get("/api/tracing", withBody(async (c) => { handleGetTracing(c.env.outgoing); }));
-  app.put("/api/tracing", jsonRaw, withBody(async (c) => { await handleSaveTracing(c.env.outgoing, c.env.incoming); }));
+  app.put("/api/tracing", jsonBody(tracingBodySchema), withBody(async (c) => { await handleSaveTracing(c.env.outgoing, c.env.incoming); }));
 
   // ── 15d. M2 批次 4（记忆域）：原生挂载；dispatch.ts 对应分支已摘除 ──
   // 校验边界在 memory-slot / memory-config 服务层（同批 3 理由，路由层不重复 schema）。
   // 查询参数 profileId / history 与平移前 searchParams 语义一致（缺失 = 默认 general）。
   app.get("/api/memory/config", withBody(async (c) => { await handleGetMemoryConfig(c.env.outgoing); }));
-  app.put("/api/memory/config", jsonRaw, withBody(async (c) => { await handleUpdateMemoryConfig(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/memory/test", jsonRaw, withBody(async (c) => { await handleTestMemory(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/memory/embedding/test", jsonRaw, withBody(async (c) => { await handleTestEmbeddingMemory(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/memory/reindex", jsonRaw, withBody(async (c) => { await handleReindexMemory(c.env.outgoing, c.env.incoming); }));
+  app.put("/api/memory/config", jsonBody(memoryConfigBodySchema), withBody(async (c) => { await handleUpdateMemoryConfig(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/memory/test", jsonBody(memoryConfigBodySchema), withBody(async (c) => { await handleTestMemory(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/memory/embedding/test", jsonBody(memoryConfigBodySchema), withBody(async (c) => { await handleTestEmbeddingMemory(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/memory/reindex", jsonBody(memoryReindexBodySchema), withBody(async (c) => { await handleReindexMemory(c.env.outgoing, c.env.incoming); }));
   app.get("/api/memory/status", withBody(async (c) => { await handleMemoryStatus(c.env.outgoing, c.req.query("profileId")); }));
   app.get("/api/memories", withBody(async (c) => { await handleListMemories(c.env.outgoing, c.req.query("profileId"), c.req.query("history") === "1"); }));
   app.get("/api/memories/candidates", withBody(async (c) => { await handleListMemoryCandidates(c.env.outgoing, c.req.query("profileId")); }));
   app.get("/api/memories/export", withBody(async (c) => { await handleExportMemories(c.env.outgoing, c.req.query("profileId"), c.req.query("history") === "1"); }));
-  app.post("/api/memories/import", jsonRaw, withBody(async (c) => { await handleImportMemories(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/memories/import", jsonBody(memoriesImportBodySchema), withBody(async (c) => { await handleImportMemories(c.env.outgoing, c.env.incoming); }));
   app.post("/api/memories/:id/confirm", withBody(async (c) => { await handleConfirmMemory(c.env.outgoing, c.req.param("id") as string, c.req.query("profileId")); }));
   app.post("/api/memories/:id/reject", withBody(async (c) => { await handleRejectMemory(c.env.outgoing, c.req.param("id") as string, c.req.query("profileId")); }));
   app.delete("/api/memories/:id", withBody(async (c) => { await handleDeleteMemory(c.env.outgoing, c.req.param("id") as string, c.req.query("profileId")); }));
@@ -547,51 +565,51 @@ export function createApp(): Hono<AppEnv> {
   // 技能 id 允许 "/"（含子目录），Hono 用 :id{.+} 通配参数；静态段（/api/skills/import）
   // 必须先于通配参数注册。MCP 写路由在 handler 后仍接 refreshMcpTools(true)（平移前语义）。
   app.get("/api/commands", withBody(async (c) => { await handleListCommands(c.env.outgoing); }));
-  app.post("/api/commands", jsonRaw, withBody(async (c) => { await handleSaveCommand(c.env.outgoing, c.env.incoming); }));
-  app.put("/api/commands/:id", jsonRaw, withBody(async (c) => { await handleUpdateCommand(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/commands", jsonBody(commandBodySchema), withBody(async (c) => { await handleSaveCommand(c.env.outgoing, c.env.incoming); }));
+  app.put("/api/commands/:id", jsonBody(commandBodySchema), withBody(async (c) => { await handleUpdateCommand(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.delete("/api/commands/:id", withBody(async (c) => { await handleDeleteCommand(c.env.outgoing, c.req.param("id") as string); }));
   app.get("/api/skills", withBody(async (c) => { await handleListSkills(c.env.outgoing); }));
-  app.post("/api/skills", jsonRaw, withBody(async (c) => { await handleSaveSkill(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/skills/import", jsonRaw, withBody(async (c) => { await handleImportSkills(c.env.outgoing, c.env.incoming); }));
-  app.patch("/api/skills/:id{.+}", jsonRaw, withBody(async (c) => { await handleSetSkillEnabled(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/skills", jsonBody(skillBodySchema), withBody(async (c) => { await handleSaveSkill(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/skills/import", jsonBody(skillImportBodySchema), withBody(async (c) => { await handleImportSkills(c.env.outgoing, c.env.incoming); }));
+  app.patch("/api/skills/:id{.+}", jsonBody(skillBodySchema), withBody(async (c) => { await handleSetSkillEnabled(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.delete("/api/skills/:id{.+}", withBody(async (c) => { await handleDeleteSkill(c.env.outgoing, c.req.param("id") as string); }));
   app.get("/api/mcp", withBody(async (c) => { await handleListMcp(c.env.outgoing); }));
-  app.post("/api/mcp", jsonRaw, withBody(async (c) => { await handleSaveMcp(c.env.outgoing, c.env.incoming); await refreshMcpTools(true); }));
-  app.patch("/api/mcp", jsonRaw, withBody(async (c) => { await handleSetMcpEnabled(c.env.outgoing, c.env.incoming); await refreshMcpTools(true); }));
-  app.post("/api/mcp/import", jsonRaw, withBody(async (c) => { await handleImportMcp(c.env.outgoing, c.env.incoming); await refreshMcpTools(true); }));
+  app.post("/api/mcp", jsonBody(mcpServerBodySchema), withBody(async (c) => { await handleSaveMcp(c.env.outgoing, c.env.incoming); await refreshMcpTools(true); }));
+  app.patch("/api/mcp", jsonBody(mcpToggleBodySchema), withBody(async (c) => { await handleSetMcpEnabled(c.env.outgoing, c.env.incoming); await refreshMcpTools(true); }));
+  app.post("/api/mcp/import", jsonBody(mcpImportBodySchema), withBody(async (c) => { await handleImportMcp(c.env.outgoing, c.env.incoming); await refreshMcpTools(true); }));
   app.post("/api/mcp/:id/test", withBody(async (c) => { await handleTestMcp(c.env.outgoing, c.req.param("id") as string); }));
-  app.patch("/api/mcp/:id", jsonRaw, withBody(async (c) => { await handleUpdateMcp(c.env.outgoing, c.env.incoming, c.req.param("id") as string); await refreshMcpTools(true); }));
+  app.patch("/api/mcp/:id", jsonBody(mcpServerBodySchema), withBody(async (c) => { await handleUpdateMcp(c.env.outgoing, c.env.incoming, c.req.param("id") as string); await refreshMcpTools(true); }));
   app.delete("/api/mcp/:id", withBody(async (c) => { await handleDeleteMcp(c.env.outgoing, c.req.param("id") as string); await refreshMcpTools(true); }));
 
   // ── 15f. M2 批次 6（会话管理）：原生挂载；dispatch 分支已摘除 ──
   // cleanup 静态段必须先于 :id 注册（/api/sessions/cleanup 不能被当成会话 id）。
   // GET/POST /api/sessions 共用一个 handler（内部按 method 分支），签名 (res, req)。
   app.get("/api/sessions", withBody(async (c) => { await handleSessions(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/sessions", jsonRaw, withBody(async (c) => { await handleSessions(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/sessions/cleanup", jsonRaw, withBody(async (c) => { await handleCleanupSessions(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/sessions", jsonBody(createSessionBodySchema), withBody(async (c) => { await handleSessions(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/sessions/cleanup", jsonBody(sessionOpBodySchema), withBody(async (c) => { await handleCleanupSessions(c.env.outgoing, c.env.incoming); }));
   app.delete("/api/sessions/:id", withBody(async (c) => { await handleDeleteSession(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/sessions/:id/compact", jsonRaw, withBody(async (c) => { await handleCompactSession(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/sessions/:id/stop", jsonRaw, withBody(async (c) => { await handleStopSession(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/sessions/:id/permission", jsonRaw, withBody(async (c) => { await handleSessionPermission(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/sessions/:id/compact", jsonBody(sessionOpBodySchema), withBody(async (c) => { await handleCompactSession(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/sessions/:id/stop", jsonBody(sessionOpBodySchema), withBody(async (c) => { await handleStopSession(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/sessions/:id/permission", jsonBody(permissionBodySchema), withBody(async (c) => { await handleSessionPermission(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.get("/api/sessions/:id/transcript", withBody(async (c) => { await handleTranscript(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.get("/api/sessions/:id/export", withBody(async (c) => { await handleExportSession(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
 
   // ── 15g. M2 批次 7a（插件 / 路由决策 / 子代理）：原生挂载；dispatch 分支已摘除 ──
   app.get("/api/plugins", withBody(async (c) => { handleListPlugins(c.env.outgoing); }));
-  app.patch("/api/plugins/:id", jsonRaw, withBody(async (c) => { await handleSetPluginEnabled(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.patch("/api/plugins/:id", jsonBody(pluginEnabledBodySchema), withBody(async (c) => { await handleSetPluginEnabled(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.get("/api/routing", withBody(async (c) => { handleGetRouting(c.env.outgoing); }));
-  app.put("/api/routing", jsonRaw, withBody(async (c) => { await handleSaveRouting(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/routing/test", jsonRaw, withBody(async (c) => { await handleTestRouting(c.env.outgoing, c.env.incoming); }));
+  app.put("/api/routing", jsonBody(routingBodySchema), withBody(async (c) => { await handleSaveRouting(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/routing/test", jsonBody(routingTestBodySchema), withBody(async (c) => { await handleTestRouting(c.env.outgoing, c.env.incoming); }));
   app.get("/api/subagents", withBody(async (c) => { handleListSubagents(c.env.outgoing); }));
-  app.post("/api/subagents", jsonRaw, withBody(async (c) => { await handleCreateSubagent(c.env.outgoing, c.env.incoming); }));
-  app.patch("/api/subagents/:id", jsonRaw, withBody(async (c) => { await handleUpdateSubagent(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/subagents", jsonBody(subagentBodySchema), withBody(async (c) => { await handleCreateSubagent(c.env.outgoing, c.env.incoming); }));
+  app.patch("/api/subagents/:id", jsonBody(subagentBodySchema), withBody(async (c) => { await handleUpdateSubagent(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.delete("/api/subagents/:id", withBody(async (c) => { await handleDeleteSubagent(c.env.outgoing, c.req.param("id") as string); }));
 
   // ── 15h. M2 批次 7b（备份恢复 + 用户管理）：原生挂载；dispatch 分支已摘除 ──
   // users 系列 handler 参数序是 (req, res)，与 raw() 相反，全部 lambda 显式写。
   app.post("/api/backup", withBody(async (c) => { await handleCreateBackup(c.env.outgoing); }));
   app.get("/api/backup", withBody(async (c) => { await handleListBackups(c.env.outgoing); }));
-  app.post("/api/restore", jsonRaw, withBody(async (c) => { await handleRestoreBackup(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/restore", jsonBody(restoreBodySchema), withBody(async (c) => { await handleRestoreBackup(c.env.outgoing, c.env.incoming); }));
   app.get("/api/users", withBody(async (c) => { await handleListUsers(c.env.outgoing); }));
   app.post("/api/users", usersBackendGate, jsonBody(createUserBodySchema), withBody(async (c) => { await handleCreateUser(c.env.incoming, c.env.outgoing); }));
   app.patch("/api/users/:id", usersBackendGate, jsonBody(updateUserBodySchema), withBody(async (c) => { await handleUpdateUser(c.env.incoming, c.env.outgoing, c.req.param("id") as string); }));
@@ -602,27 +620,27 @@ export function createApp(): Hono<AppEnv> {
   app.delete("/api/users/:id/tokens/:tokenId", withBody(async (c) => { await handleRevokeUserToken(c.env.incoming, c.env.outgoing, c.req.param("id") as string, c.req.param("tokenId") as string); }));
 
   // ── 15i. M2 批次 8（项目与文件）：原生挂载；dispatch 分支已摘除 ──
-  // upload 用放宽的 12MB 上限（jsonRawFor(12_000_000)），与平移前 readBody(req, 12MB) 一致。
+  // upload 用放宽的 12MB 上限（jsonBody(..., { maxBytes: 12_000_000 })），与平移前 readBody(req, 12MB) 一致。
   app.get("/api/projects", withBody(async (c) => { await handleListProjects(c.env.outgoing); }));
-  app.post("/api/projects", jsonRaw, withBody(async (c) => { await handleAddProject(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/projects", jsonBody(addProjectBodySchema), withBody(async (c) => { await handleAddProject(c.env.outgoing, c.env.incoming); }));
   app.post("/api/projects/pick-directory", withBody(async (c) => { await handlePickProjectDirectory(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/projects/active", jsonRaw, withBody(async (c) => { await handleSetActiveProject(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/projects/active", jsonBody(activeProjectBodySchema), withBody(async (c) => { await handleSetActiveProject(c.env.outgoing, c.env.incoming); }));
   app.delete("/api/projects/:id", withBody(async (c) => { await handleDeleteProject(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
   app.post("/api/projects/:id/refresh", withBody(async (c) => { await handleRefreshProject(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/fs/list", jsonRaw, withBody(async (c) => { await handleFsList(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/fs/search", jsonRaw, withBody(async (c) => { await handleFsSearch(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/fs/read", jsonRaw, withBody(async (c) => { await handleFsRead(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/fs/open-remote", jsonRaw, withBody(async (c) => { await handleFsOpenRemote(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/files/upload", jsonRawFor(12_000_000), withBody(async (c) => { await handleUpload(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/fs/list", jsonBody(fsListBodySchema), withBody(async (c) => { await handleFsList(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/fs/search", jsonBody(fsSearchBodySchema), withBody(async (c) => { await handleFsSearch(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/fs/read", jsonBody(fsReadBodySchema), withBody(async (c) => { await handleFsRead(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/fs/open-remote", jsonBody(fsOpenRemoteBodySchema), withBody(async (c) => { await handleFsOpenRemote(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/files/upload", jsonBody(uploadBodySchema, { maxBytes: 12_000_000 }), withBody(async (c) => { await handleUpload(c.env.outgoing, c.env.incoming); }));
 
   // ── 15j. M2 批次 9a（RAG 外部知识库）：原生挂载；dispatch 分支已摘除 ──
   app.get("/api/rag", withBody(async (c) => { await handleGetRag(c.env.outgoing); }));
-  app.post("/api/rag/config", jsonRaw, withBody(async (c) => { await handleSaveRagConfig(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/rag/test", jsonRaw, withBody(async (c) => { await handleTestRag(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/rag/ingest", jsonRaw, withBody(async (c) => { await handleIngest(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/rag/search", jsonRaw, withBody(async (c) => { await handleRagSearch(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/rag/config", jsonBody(ragConfigBodySchema), withBody(async (c) => { await handleSaveRagConfig(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/rag/test", jsonBody(ragTestBodySchema), withBody(async (c) => { await handleTestRag(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/rag/ingest", jsonBody(ragIngestBodySchema), withBody(async (c) => { await handleIngest(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/rag/search", jsonBody(ragSearchBodySchema), withBody(async (c) => { await handleRagSearch(c.env.outgoing, c.env.incoming); }));
   app.delete("/api/rag/docs/:id", withBody(async (c) => { await handleDeleteRagDoc(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.post("/api/rag/clear", jsonRaw, withBody(async (c) => { await handleClearRag(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/rag/clear", jsonBody(ragClearBodySchema), withBody(async (c) => { await handleClearRag(c.env.outgoing, c.env.incoming); }));
 
   // ── 15k. M2 批次 9b（房产 / 求职 / Browser Use）：原生挂载；dispatch 分支已摘除 ──
   // browser 会话守卫逐字平移：Hono param 已做 URI 解码（旧链路 decodeURIComponent 等价），
@@ -652,22 +670,22 @@ export function createApp(): Hono<AppEnv> {
   app.get("/api/estate", withBody(async (c) => { await handleGetEstate(c.env.outgoing); }));
   app.get("/api/estate/exports/:exportId", withBody(async (c) => { await handleEstateExport(c.env.outgoing, c.req.param("exportId") as string); }));
   app.get("/api/estate/install", withBody(async (c) => { handleGetBeikeInstall(c.env.outgoing); }));
-  app.post("/api/estate/install", jsonRaw, withBody(async (c) => { handleStartBeikeInstall(c.env.outgoing); }));
-  app.post("/api/estate/login", jsonRaw, withBody(async (c) => { await handleStartBeikeLogin(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/estate/key", jsonRaw, withBody(async (c) => { await handleSaveBeikeKey(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/estate/install", jsonBody(beikeOpBodySchema), withBody(async (c) => { handleStartBeikeInstall(c.env.outgoing); }));
+  app.post("/api/estate/login", jsonBody(beikeOpBodySchema), withBody(async (c) => { await handleStartBeikeLogin(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/estate/key", jsonBody(beikeKeyBodySchema), withBody(async (c) => { await handleSaveBeikeKey(c.env.outgoing, c.env.incoming); }));
   app.get("/api/job", withBody(async (c) => { await handleGetJob(c.env.outgoing); }));
-  app.put("/api/job", jsonRaw, withBody(async (c) => { await handleSaveJob(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/job/login", jsonRaw, withBody(async (c) => { await handleJobLogin(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/job/doctor", jsonRaw, withBody(async (c) => { await handleJobDoctor(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/job/diagnose", jsonRaw, withBody(async (c) => { await handleJobDiagnose(c.env.outgoing, c.env.incoming); }));
+  app.put("/api/job", jsonBody(jobConfigBodySchema), withBody(async (c) => { await handleSaveJob(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/job/login", jsonBody(jobPlatformBodySchema), withBody(async (c) => { await handleJobLogin(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/job/doctor", jsonBody(jobPlatformBodySchema), withBody(async (c) => { await handleJobDoctor(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/job/diagnose", jsonBody(jobPlatformBodySchema), withBody(async (c) => { await handleJobDiagnose(c.env.outgoing, c.env.incoming); }));
   app.get("/api/job/browser/view", withBody(async (c) => { await handleJobBrowserView(c.env.outgoing); }));
   app.get("/api/job/browser/screenshot", withBody(async (c) => { await handleJobBrowserScreenshot(c.env.outgoing); }));
   app.get("/api/browser/status", withBody(async (c) => { handleBrowserStatus(c.env.outgoing); }));
   app.get("/api/browser/sessions/:id", guarded(async (c, sessionId) => { handleBrowserState(c.env.outgoing, sessionId); }));
   app.get("/api/browser/sessions/:id/screenshot", guarded(async (c, sessionId) => { handleBrowserScreenshot(c.env.outgoing, sessionId); }));
-  app.post("/api/browser/sessions/:id", jsonRaw, guarded(async (c, sessionId) => { await handleBrowserClose(c.env.outgoing, c.env.incoming, sessionId); }));
-  app.post("/api/browser/sessions/:id/navigate", jsonRaw, guarded(async (c, sessionId) => { await handleBrowserNavigate(c.env.outgoing, c.env.incoming, sessionId); }));
-  app.post("/api/job/browser/navigate", jsonRaw, withBody(async (c) => { await handleJobBrowserNavigate(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/browser/sessions/:id", jsonBody(browserCloseBodySchema), guarded(async (c, sessionId) => { await handleBrowserClose(c.env.outgoing, c.env.incoming, sessionId); }));
+  app.post("/api/browser/sessions/:id/navigate", jsonBody(browserNavigateBodySchema), guarded(async (c, sessionId) => { await handleBrowserNavigate(c.env.outgoing, c.env.incoming, sessionId); }));
+  app.post("/api/job/browser/navigate", jsonBody(jobNavigateBodySchema), withBody(async (c) => { await handleJobBrowserNavigate(c.env.outgoing, c.env.incoming); }));
 
   // ── 15m. 结论地图静态代理（批次 3 时留在 dispatch，随批次 10 一并收编）──
   app.get("/api/map/static", withBody(async (c) => {
@@ -677,17 +695,17 @@ export function createApp(): Hono<AppEnv> {
 
   // ── 15n. 外部 Agent 注册域（M2 遗漏补挂）：原生挂载 ──
   app.get("/api/external-agents", withBody(async (c) => { await handleListExternalAgents(c.env.outgoing); }));
-  app.post("/api/external-agents", jsonRaw, withBody(async (c) => { await handleAddExternalAgent(c.env.outgoing, c.env.incoming); }));
-  app.post("/api/external-agents/:id", jsonRaw, withBody(async (c) => { await handleUpdateExternalAgent(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
-  app.delete("/api/external-agents/:id", jsonRaw, withBody(async (c) => { await handleDeleteExternalAgent(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.post("/api/external-agents", jsonBody(externalAgentBodySchema), withBody(async (c) => { await handleAddExternalAgent(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/external-agents/:id", jsonBody(externalAgentUpdateBodySchema), withBody(async (c) => { await handleUpdateExternalAgent(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
+  app.delete("/api/external-agents/:id", jsonBody(externalAgentUpdateBodySchema), withBody(async (c) => { await handleDeleteExternalAgent(c.env.outgoing, c.env.incoming, c.req.param("id") as string); }));
 
   // ── 15l. M2 批次 10（SSE 核心）：Hono streamSSE 适配 ──
-  app.post("/api/chat", jsonRaw, streamed(async (c, req, res) => {
+  app.post("/api/chat", jsonBody(chatBodySchema), streamed(async (c, req, res) => {
     const body = parsedJsonOf<{ sessionId?: string; message?: unknown; files?: unknown; headless?: unknown }>(req)!;
     c.get("requestLog").sessionId = typeof body.sessionId === "string" ? body.sessionId : undefined;
     await handleChat(res, req, body.sessionId ?? "", body);
   }));
-  app.post("/api/resume", jsonRaw, streamed(async (c, req, res) => {
+  app.post("/api/resume", jsonBody(resumeBodySchema), streamed(async (c, req, res) => {
     const body = parsedJsonOf<{ sessionId?: string; decision?: unknown; choice?: unknown }>(req)!;
     c.get("requestLog").sessionId = typeof body.sessionId === "string" ? body.sessionId : undefined;
     await handleResume(res, req, body.sessionId ?? "", body);

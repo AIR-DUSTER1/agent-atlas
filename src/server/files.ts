@@ -21,7 +21,7 @@ import { promises as fsp } from "node:fs";
 import { join, resolve, basename, dirname, sep, relative, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { userContextOrLocal } from "./user-context.js";
+import { userContextOrLocal } from "./middleware/user-context.js";
 
 const PROJECT_ROOT = resolve(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
 export { PROJECT_ROOT };

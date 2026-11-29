@@ -4,7 +4,32 @@
  * POST 语义统一「先 await 业务，再 writeHead」（失败才能正常回 4xx）；
  * 供应商/模型变更引起 activeChanged 时 bumpConfigVersion，让已建会话用新配置重建图。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：字段名与 settings-crud 各入参一致；「供应商名称不能为空」等
+// 语义校验在服务层并被测试锁定，路由层只声明形状、不重复校验（agent-wiki M2 记录）。
+export const providerBodySchema = z.object({
+  name: z.unknown().optional(), baseURL: z.unknown().optional(), apiKey: z.unknown().optional(),
+  protocol: z.unknown().optional(), models: z.unknown().optional(), model: z.unknown().optional(),
+  modality: z.unknown().optional(), contextWindow: z.unknown().optional(),
+}).passthrough();
+export const modelBodySchema = z.object({
+  name: z.unknown().optional(), label: z.unknown().optional(), modality: z.unknown().optional(),
+  contextWindow: z.unknown().optional(), reasoning: z.unknown().optional(), dialect: z.unknown().optional(),
+  level: z.unknown().optional(), custom: z.unknown().optional(), makeActive: z.unknown().optional(),
+}).passthrough();
+export const reasoningBodySchema = z.object({
+  providerId: z.unknown().optional(), modelId: z.unknown().optional(),
+  dialect: z.unknown().optional(), level: z.unknown().optional(), custom: z.unknown().optional(),
+}).passthrough();
+export const activateBodySchema = z.object({
+  id: z.unknown().optional(), providerId: z.unknown().optional(), modelId: z.unknown().optional(),
+}).passthrough();
+export const gatewayModelsBodySchema = z.object({
+  baseURL: z.unknown().optional(), apiKey: z.unknown().optional(),
+  providerId: z.unknown().optional(), protocol: z.unknown().optional(),
+}).passthrough();
 import { config } from "../../config.js";
 import {
   listProviders, getActiveId, getActiveModelId, addProvider, updateProvider, deleteProvider,

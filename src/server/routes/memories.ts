@@ -4,14 +4,21 @@
  * 列表 / 自动候选确认与拒绝 / 导出导入都只依赖统一 Slot；
  * profileId 在三类 Agent 之间强隔离，任何路由都不能跨 scope 查找或删除。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 importLocalMemories 入参一致；
+// snapshot 结构与 profileId scope 校验在服务层（宽容降级语义保留，不在此拦 400）。
+export const memoriesImportBodySchema = z.object({
+  profileId: z.unknown().optional(), snapshot: z.unknown().optional(), mode: z.unknown().optional(),
+}).passthrough();
 import type { MemoryProfileId } from "../../memory/provider.js";
 import { memoryScope, isMemoryProfileId } from "../../memory/scope.js";
 import { memorySlot } from "../../memory/slot.js";
 import { localMemoryStoreStatus } from "../../memory/providers/local-store.js";
 import { exportLocalMemories, importLocalMemories } from "../../memory/import-export.js";
 import { readMemoryConfig } from "../memory-config.js";
-import { userContextOrLocal } from "../user-context.js";
+import { userContextOrLocal } from "../middleware/user-context.js";
 
 function profileIdOf(raw: string | null | undefined): MemoryProfileId | null {
   if (!raw) return "general";

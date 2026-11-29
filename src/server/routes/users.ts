@@ -16,7 +16,7 @@
  * 守卫：不能禁用/删除自己；最后一个 active admin 不可禁用/删除/降级。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
 import { writeAudit } from "../audit.js";
 import { clientIp } from "../security/rate-limit.js";
 import { createHash } from "node:crypto";
@@ -29,23 +29,28 @@ import { userIdentityForRequest } from "../security/device.js";
 import { isPostgresBackend } from "../persistence/postgres.js";
 import { z } from "zod";
 
-/** 用户管理路由的请求 schema；服务层仍负责业务约束和中文错误。 */
+/**
+ * 用户管理路由的请求 schema：形状门控 + 中文错误（此前缺字段会漏出 zod 英文默认消息）。
+ * 业务约束（用户名规则、密码策略、最后一个管理员保护）仍在服务层并被测试锁定；
+ * 缺失字段放行给 handler 的宽容提取 + validateUsername 走中文契约。
+ */
 export const createUserBodySchema = z.object({
-  username: z.string(),
-  displayName: z.string(),
-  role: z.enum(["admin", "member"]).optional(),
-  password: z.string(),
+  username: z.string({ error: "username 必须是文本" }).optional(),
+  displayName: z.string({ error: "displayName 必须是文本" }).optional(),
+  role: z.enum(["admin", "member"], { error: "role 只支持 admin / member" }).optional(),
+  password: z.string({ error: "password 必须是文本" }).optional(),
 }).passthrough();
 
 export const updateUserBodySchema = z.object({
-  status: z.enum(["active", "disabled"]).optional(),
-  role: z.enum(["admin", "member"]).optional(),
-  mustChangePassword: z.boolean().optional(),
+  status: z.enum(["active", "disabled"], { error: "status 只支持 active / disabled" }).optional(),
+  role: z.enum(["admin", "member"], { error: "role 只支持 admin / member" }).optional(),
+  mustChangePassword: z.boolean({ error: "mustChangePassword 必须是布尔值" }).optional(),
 }).passthrough();
 
 export const createUserTokenBodySchema = z.object({
-  label: z.string().optional(),
-  expiresInDays: z.number().positive().optional(),
+  label: z.string({ error: "label 必须是文本" }).optional(),
+  expiresInDays: z.number({ error: "expiresInDays 必须是数字" })
+    .positive({ error: "expiresInDays 必须是正数" }).optional(),
 }).passthrough();
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {

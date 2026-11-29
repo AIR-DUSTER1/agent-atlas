@@ -139,28 +139,25 @@
         <div id="workflow-plan-mount"></div>
         <!-- 上下文容量条：M4 4.6 起由 context-meter-vue.vue 渲染 -->
         <div id="context-meter-mount"></div>
-        <!-- 模型 / 思考等级 / 会话权限 快捷切换（ZCode 风格：输入框上方随手切） -->
+        <!-- 模型 / 思考等级 / 会话权限 / 知识库 快捷切换（ZCode 风格：输入框上方随手切）
+             四枚 chip 全部统一为组件库 Button：模型/思考由 composer-chips.ts 挂载，
+             权限由 perm-chip-vue.vue 挂载，知识库由 knowledge-chip.ts 挂载；
+             菜单容器仍是原生 .cm-menu（composer-bar.ts 命令式渲染） -->
         <div id="composer-bar">
           <div class="cm-group">
-            <button id="cm-model" class="cm-chip" type="button" title="切换模型">
-              <span class="cm-ic"><i class="ui-icon" data-icon="Zap" aria-hidden="true"></i></span><span class="cm-text"></span><i class="ui-icon cm-arr" data-icon="ChevronDown" aria-hidden="true"></i>
-            </button>
+            <div id="cm-model-mount"></div>
             <div id="cm-model-menu" class="cm-menu hidden"></div>
           </div>
           <div class="cm-group">
-            <button id="cm-thinking" class="cm-chip" type="button" title="思考等级（按供应商方言适配）">
-              <span class="cm-ic"><i class="ui-icon" data-icon="Brain" aria-hidden="true"></i></span><span class="cm-text"></span><i class="ui-icon cm-arr" data-icon="ChevronDown" aria-hidden="true"></i>
-            </button>
+            <div id="cm-thinking-mount"></div>
             <div id="cm-thinking-menu" class="cm-menu hidden"></div>
           </div>
           <!-- M4 批次 4.5：权限 chip（按钮 + 菜单容器）由 perm-chip-vue.vue 渲染 -->
           <div id="perm-chip-mount"></div>
-          <!-- 知识库开关：仅 RAG 插件启用时由 composer-bar.ts 显示；点击切换，
+          <!-- 知识库开关：仅 RAG 插件启用时由 knowledge-chip.ts 显示；点击切换，
                关闭时本轮 chat 携带 useKnowledge:false 门控 retrieve_docs -->
           <div class="cm-group">
-            <button id="cm-knowledge" class="cm-chip hidden" type="button" aria-pressed="false" title="知识库检索：开启后本轮对话可检索知识库（需在设置→插件中启用并配置 RAG 服务）">
-              <span class="cm-ic"><i class="ui-icon" data-icon="BookOpen" aria-hidden="true"></i></span><span class="cm-text">知识库</span>
-            </button>
+            <div id="knowledge-chip-mount" class="hidden"></div>
           </div>
           <div class="cm-spacer"></div>
         </div>

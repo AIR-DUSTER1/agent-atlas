@@ -28,6 +28,14 @@
 .cm-chip .cm-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cm-chip .cm-arr { font-size: 9px; color: var(--text-3); flex: none; }
 .cm-spacer { flex: 1; }
+/* 四枚 chip 全部由组件库 Button 渲染后，统一压平 ant-btn 默认度量（34px 高 /
+   13px 字 / 内阴影）为紧凑 chip 的 29px / 11.5px——同一行的按钮必须逐像素
+   一致（真实事故：antdv 与原生混排时 34 vs 29 相邻，样式看起来不统一）。 */
+#composer-bar .cm-chip.ant-btn {
+  height: auto;
+  font-size: 11.5px;
+  box-shadow: none;
+}
 .cm-menu {
   position: absolute; bottom: calc(100% + 8px); left: 0;
   width: min(430px, 92vw);

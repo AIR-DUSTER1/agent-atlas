@@ -7,7 +7,15 @@
  * DELETE /api/subagents/:id        删除
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 createSubagent / updateSubagent 入参一致；
+// 「名称」「用途说明」等语义校验在服务层；enabled 类型错误由路由与服务层双重拦截（同一文案）。
+export const subagentBodySchema = z.object({
+  name: z.unknown().optional(), description: z.unknown().optional(), enabled: z.unknown().optional(),
+  model: z.unknown().optional(), routing: z.unknown().optional(),
+}).passthrough();
 import {
   createSubagent,
   deleteSubagent,

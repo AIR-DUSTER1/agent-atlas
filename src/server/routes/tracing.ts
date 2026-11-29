@@ -8,7 +8,15 @@
  * 该接口只改观测配置，不启动网络请求，也不把 API Key 回传浏览器。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 parseTraceInput 读取字段一致；
+// 「LangSmith API Key 必须是字符串」等语义校验在服务层并被测试锁定。
+export const tracingBodySchema = z.object({
+  backend: z.unknown().optional(), apiKey: z.unknown().optional(), project: z.unknown().optional(),
+  endpoint: z.unknown().optional(), agentId: z.unknown().optional(), agentEnvironment: z.unknown().optional(),
+}).passthrough();
 import { saveTraceSettings, traceSettingsSnapshot } from "../trace-settings.js";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

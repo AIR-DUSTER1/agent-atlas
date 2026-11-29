@@ -36,7 +36,7 @@ agentatlas 是 LangGraph.js（TypeScript）实现的本地优先 Agent 工作台
 | 约束 | 说明 |
 |---|---|
 | TypeScript | `strict` + `NodeNext` + `noEmit`；服务端 ESM import 必须带 `.js` 后缀 |
-| 后端 | Hono（`@hono/node-server`）；新路由必须声明请求 schema（终态 `zValidator` / `streamSSE`，过渡期允许 `jsonBody` + 原生 SSE）；横切一律走 middleware，禁止在 handler 内手写横切 |
+| 后端 | Hono（`@hono/node-server`）；带体路由必须经 `validation.ts` 的 `jsonBody(schema)` 声明请求 schema（官方 `zValidator` 包在 `readBody` 之后，保住体积上限），SSE 走 `streamSSE`；横切一律走 middleware，禁止在 handler 内手写横切 |
 | 前端 | Vue 3 SFC + Pinia + antdv-next（限通用控件）；构建链 Vite；组件不得 import `src/server/**`；业务状态只能经 Pinia store，不得组件内私建副本 |
 | antdv-next | 只在 `views/*.vue` 里 import（`.ts` 禁用），模板包 `<AntdvProvider>`；写代码前先 `npx antdv info <C> --ver 1.5.2`；主题只改 `ui/antdv-theme.ts`；体积必须留在懒加载 chunk。细则见工程规范 §5.1 与 `$antdv` Skill |
 | 前端依赖 | 必须登记版本、许可证和体积；依赖清单由守门测试直接断言；Vite 直接打包 npm 依赖（图标白名单见 `src/client/ui/icons.ts`） |
@@ -105,7 +105,7 @@ docs/**           功能介绍、部署、运维、安全等用户/operator 文�
 
 ### 6.3 HTTP 与 SSE
 
-- 新路由落在 `src/server/routes/*.ts` 并声明请求 schema（终态 `zValidator`）；过渡期在 `index.ts` 顺序分发中挂 handler，保持 `readBody -> await 业务 -> writeHead`。
+- 新路由落在 `src/server/routes/*.ts`，在 `app.ts` 原生挂载并声明请求 schema（`jsonBody` = `zValidator` + 2MB 防线）；handler 经 `parsedJsonOf(req)` 读路由层已校验的请求体，回包仍走原生 res（经 `captured` 收束）。
 - async 业务在路由中必须 `await`；`JSON.stringify(Promise)` 会静默得到 `{}`，不能把 Promise 当数据返回。
 - 新 SSE 事件必须同步：`server/events.ts`、产出端、`client/stream/events.ts`、`client/modules/types-api.ts`。
 - 每轮结束必须发送 `task_usage`，位置在最后一条 `usage` 后、`done` 前；`usage` 不可替代任务累计。

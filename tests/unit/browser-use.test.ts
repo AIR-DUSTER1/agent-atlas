@@ -155,7 +155,24 @@ test("右侧 Browser Use 面板、样式与工具卡增强已接线", async () =
   assert.match(dockVue, /id="browser-dock-close"[^>]*aria-label="关闭 Browser Use 浏览器"/);
   assert.match(dockVue, /id="browser-dock-state"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(main, /renderBrowserInToolCard/);
-  assert.match(view, /state\.currentId !== sessionId/);
+  // 会话隔离比对必须同时认两把键：state.currentId 是会话 uuid，工具返回的 sessionId
+  // 通常是 threadId（web-xxx），但 mock/旧数据可能给会话 id —— 只认一把会让画面永远收起。
+  assert.match(view, /function sameSession\(/);
+  assert.match(view, /sameSession\(state\.currentId, sessionId\)/);
   assert.match(serverIndex, /\/api\/browser\/status/);
   assert.match(serverIndex, /guardBrowserSession/);
+});
+
+test("内置浏览器不挂死：启动有超时 + 缺参给中文提示", async () => {
+  // 真实事故形态：chromium.launch 不传 timeout 时挂起，getBrowser 的 launching
+  // 单例 promise 永不结束 → 后续所有 Browser Use 调用都等同一个死 promise。
+  // 与求职采集同一套双保险：playwright 自带 timeout + 外层 Promise.race。
+  const source = await readFile(new URL("../../src/server/browser-use.ts", import.meta.url), "utf8");
+  assert.match(source, /BROWSER_LAUNCH_TIMEOUT_MS = 45_000/);
+  assert.match(source, /timeout: BROWSER_LAUNCH_TIMEOUT_MS/);
+  assert.match(source, /Promise\.race\(/);
+  assert.match(source, /浏览器启动超时/);
+  // 工具参数来自模型：input 缺失必须是中文可行动提示，不能是 TypeError
+  assert.match(source, /input: \{[^}]*\} = \{\}/, "actOnBrowser 的 input 必须有默认值");
+  assert.match(source, /操作参数缺失/);
 });

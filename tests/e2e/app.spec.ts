@@ -728,7 +728,10 @@ test("模型选择弹窗支持搜索、分组、多选并批量应用", async ({
   await expect(modal).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("选择模型", { exact: true })).toBeVisible();
   await expect(modal.getByPlaceholder("搜索模型...")).toBeVisible();
-  await expect(modal).toContainText("供应商返回的模型");
+  // 「供应商返回的模型」不再做可视标题（贴首项上方会被当成一条模型，用户实际反馈）；
+  // 分组语义只保留在 aria-label 上，屏幕阅读器仍能听出这是网关返回的那一组。
+  await expect(modal.locator('.model-picker-group[aria-label="供应商返回的模型"]')).toHaveCount(1);
+  await expect(modal.locator('.model-picker-group[aria-label="供应商返回的模型"] .model-picker-group-title')).toHaveCount(0);
   await expect(modal).toContainText("已选");
   await expect(modal).toContainText("只看已选");
   await expect(modal.locator(".model-picker-select-all")).toBeVisible();

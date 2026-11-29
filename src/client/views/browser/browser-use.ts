@@ -121,6 +121,13 @@ function applyJobView(view: JobLiveView): void {
   // 合并保住旧值，img 完全不动。
   const frameChanged = view.frameId !== lastJobFrameId;
   if (frameChanged) lastJobFrameId = view.frameId;
+  // 有帧之前（浏览器冷启动 / 登录预检探针还没导航）画布是空的：
+  // 此时必须保留空状态并说清在等什么，否则用户看到一块纯黑以为采集卡死
+  // （真实反馈：右侧画面打开了但没有任何页面）。
+  // frameId=0 表示服务端还没有任何帧，此时连 src 都不能设：请求
+  // /api/job/browser/screenshot?v=0 必然 404（实测），img 报错后还会拖慢
+  // 首次出图。等 frameId≥1 再挂 src。
+  const hasFrame = view.frameId > 0;
   publish({
     visible: true,
     title,
@@ -128,8 +135,14 @@ function applyJobView(view: JobLiveView): void {
     meta: `已采集 ${view.collected} 条 · ${new Date(view.startedAt).toLocaleTimeString()} 开始`,
     stateText: view.message,
     stateTone: "busy",
-    ...(frameChanged ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
-    emptyVisible: false,
+    ...(frameChanged && hasFrame ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
+    emptyVisible: !hasFrame,
+    ...(hasFrame
+      ? {}
+      : {
+          emptyTitle: /启动/.test(view.message) ? "正在启动采集浏览器" : "等待首个画面",
+          emptyDetail: "浏览器起来后会在这里实时显示采集页面；若长时间停在这里，请查看聊天区的提示",
+        }),
   });
 }
 
@@ -153,14 +166,30 @@ async function refreshJobView(): Promise<void> {
   }
 }
 
+/**
+ * 两把会话键是否指向同一个会话。
+ *
+ * 服务端在不同链路里用两把键：会话 id（uuid，聊天/侧栏用）与 threadId（web-xxx，
+ * Browser Use / job-live 用）。工具返回的 sessionId 通常是 threadId，但 mock 与
+ * 旧数据可能给会话 id —— 只认其中一把会让右侧画面永远收起
+ * （真实事故：browser_open 成功、工具卡写「右侧已打开」，画面却始终不出现）。
+ * 两把键任一相等即判定为同一会话。
+ */
+function sameSession(sessionId: string | null | undefined, key: string | null | undefined): boolean {
+  if (!sessionId || !key) return false;
+  if (sessionId === key) return true;
+  const session = state.sessions.find((item) => item.id === sessionId);
+  return Boolean(session?.threadId && session.threadId === key);
+}
+
 async function refreshBrowserDock(): Promise<void> {
   if (jobMode) return refreshJobView();
   if (!dockSessionId || pollInFlight) return;
-  if (state.currentId !== dockSessionId) { hideDockShell(); return; }
+  if (!sameSession(state.currentId, dockSessionId)) { hideDockShell(); return; }
   pollInFlight = true;
   try {
     const page = await api<BrowserPageState>(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}`);
-    if (state.currentId !== dockSessionId) { hideDockShell(); return; }
+    if (!sameSession(state.currentId, dockSessionId)) { hideDockShell(); return; }
     showDockShell();
     applyPageState(page);
   } catch (err) {
@@ -181,7 +210,10 @@ async function refreshBrowserDock(): Promise<void> {
 
 /** 工具调用了 Browser Use：绑定当前会话并打开右侧画面。 */
 export function openBrowserDock(sessionId: string): void {
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
+  // 必须先判类型再跑正则：String(undefined) === "undefined" 恰好全是小写字母，
+  // 正则放行后 dockSessionId 变成 undefined，后续轮询/导航会拼出
+  // /api/browser/sessions/undefined/...（实测出现的真实坏请求）。
+  if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
   jobMode = false; // Browser Use 会话优先：采集画面让位，不能两个源打架
   dockSessionId = sessionId;
   lastUpdatedAt = 0;
@@ -196,7 +228,7 @@ export function openBrowserDock(sessionId: string): void {
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
   });
-  if (state.currentId !== sessionId) { hideDockShell(); return; }
+  if (!sameSession(state.currentId, sessionId)) { hideDockShell(); return; }
   $("main")?.classList.add("browser-open");
   void refreshBrowserDock();
   startPolling();
@@ -324,7 +356,7 @@ export function bindBrowserDock(): void {
       if (sessionId !== jobBoundSession) { jobMode = false; hideDockShell(); }
       return;
     }
-    if (typeof sessionId !== "string" || sessionId !== dockSessionId) { hideDockShell(); return; }
+    if (typeof sessionId !== "string" || !sameSession(sessionId, dockSessionId)) { hideDockShell(); return; }
     showDockShell();
     void refreshBrowserDock();
     startPolling();

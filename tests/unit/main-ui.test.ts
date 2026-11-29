@@ -121,10 +121,16 @@ test("求职采集实时画面：dock 支持 job 源且不抢占 Browser Use 会
   assert.match(dock, /\/api\/job\/browser\/screenshot/);
   assert.match(dock, /jobIdlePolls >= 2/, "连续无活动才收起，防止阶段空窗闪退");
   assert.match(dock, /采集浏览器启动后（登录预检 → 逐平台采集）画面会在这里实时更新/);
+  // 有帧之前必须保留空状态并说明在等什么：浏览器冷启动期间画布本来就是空的，
+  // 若拿到 view 就隐藏空态，用户只会看到一块纯黑（真实反馈「画面打开但没有采集页面」）。
+  assert.match(dock, /const hasFrame = view\.frameId > 0/);
+  assert.match(dock, /emptyVisible: !hasFrame/);
+  assert.match(dock, /正在启动采集浏览器/);
   // 防闪烁双闸：服务端只在内容变化时推进 frameId；前端只在 frameId 变化时换
   // img src（时间戳当 v 会让 img 每次轮询重载，画面必然一直闪 —— 真实事故）。
   assert.match(dock, /view\.frameId !== lastJobFrameId/);
-  assert.match(dock, /frameChanged \? \{ screenshotSrc/);
+  // frameId=0 时服务端还没有任何帧，连 src 都不能设（v=0 必然 404，实测）
+  assert.match(dock, /frameChanged && hasFrame \? \{ screenshotSrc/);
   assert.match(dock, /lastJobFrameId = -1;/, "重开面板强制拉一帧新画面");
   // Vue 端 screenReady 重置必须跟随 src 变化，不能跟着快照推送走（状态文本
   // 变化时 img 不触发 load，无条件重置会把画面隐藏且不再恢复）。
@@ -172,10 +178,13 @@ test("消息流有回到底部按钮与未读累计", async () => {
 test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 retrieve_docs", async () => {
   const html = await readClientIndexHtml();
   const chip = await readClientFiles(["views/chat/knowledge-chip.ts"]);
+  const chipVue = await readClientFiles(["views/chat/composer-chip-vue.vue"]);
   const turn = await readClientFiles(["stream/turn.ts"]);
-  // chip 常驻 DOM 但默认隐藏；可见性与激活态都由插件状态决定
-  assert.match(html, /id="cm-knowledge" class="cm-chip hidden"/);
-  assert.match(html, /aria-pressed="false"/);
+  // chip 本体是组件库 Button（与其它 chip 统一度量）；静态帧只留隐藏的挂载容器
+  assert.match(html, /id="knowledge-chip-mount" class="hidden"/);
+  assert.match(chipVue, /:id="chipId" class="cm-chip"/);
+  assert.match(chip, /mountKnowledgeChip/);
+  assert.match(chip, /arrow: false/, "知识库是开关不是菜单，无下拉箭头");
   assert.match(chip, /data\?\.enabled\?\.rag === true/, "RAG 插件未启用时 chip 不得出现");
   assert.match(chip, /state\.knowledgeEnabled = !state\.knowledgeEnabled/);
   assert.match(chip, /saveLocal\(\)/, "开关是持久偏好");
@@ -192,6 +201,31 @@ test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 r
   assert.match(toolsRag, /不要调用本工具重试/, "回执必须劝阻模型重试");
 });
 
+test("composer chip 度量统一：四枚 chip 全部组件库 Button 并压平为紧凑度量", async () => {
+  // 真实事故：权限 chip 是 antdv Button（34px 高 / 13px 字 / 自带内阴影），原生 chip
+  // 是 29px / 11.5px——同一行相邻高度字号都不同。现已全部统一为组件库 Button，
+  // 并压平为 29px / 11.5px / 999px 圆角 / 无阴影（浏览器实测逐项一致）。
+  const html = await readClientIndexHtml();
+  const app = await readClientFiles(["main.ts", "views/chat/composer-chips.ts", "views/chat/composer-chip-vue.vue"]);
+  const css = await readFile(new URL("../../src/client/styles/shared/composer.css", import.meta.url), "utf8");
+  // 静态帧不得再有原生 chip 按钮（全部走挂载点）
+  assert.doesNotMatch(html, /<button id="cm-(model|thinking|knowledge)"/);
+  assert.match(html, /id="cm-model-mount"/);
+  assert.match(html, /id="cm-thinking-mount"/);
+  assert.match(html, /id="knowledge-chip-mount"/);
+  // 挂载必须在 click 绑定之前同步完成（on() 找不到元素会静默跳过）
+  assert.match(app, /mountComposerMenuChips/);
+  assert.ok(
+    app.indexOf("mountComposerMenuChips") < app.indexOf('on("cm-model"'),
+    "composer chip 挂载必须先于 main.ts 的 click 绑定",
+  );
+  // 统一度量规则
+  assert.match(css, /#composer-bar \.cm-chip\.ant-btn \{/);
+  assert.match(css, /height: auto;/);
+  assert.match(css, /font-size: 11\.5px;/);
+  assert.match(css, /box-shadow: none;/);
+});
+
 test("没有项目时首屏和新建对话直接进入 Agent 选择页", async () => {
   const main = await readClientFiles(["main.ts"]);
   // M4 4.5：欢迎态文案由 stores/topbar.ts 派生，welcome-head-vue.vue 渲染
@@ -203,4 +237,24 @@ test("没有项目时首屏和新建对话直接进入 Agent 选择页", async (
   assert.match(navigation, /请选择 Agent 开始新会话/);
   assert.match(navigation, /id="welcome-title"/);
   assert.match(navigation, /id="welcome-cards-label"/);
+});
+
+test("右侧画面会话键：GET/POST 会话都带 threadId，前端按 threadId 比对", async () => {
+  // 真实事故：browser_open 成功、工具卡写「右侧已打开」，但画面始终不出现。
+  // 根因：state.currentId 是会话 uuid，而 Browser Use 的会话键是 threadId（web-xxx）；
+  // 老前端拿 uuid 直接比 threadId，永远不相等 → hideDockShell。
+  const sessions = await readFile(new URL("../../src/server/routes/sessions.ts", import.meta.url), "utf8");
+  // GET 列表与 POST 创建都必须回 threadId（前端 state.sessions 两条来源都要能比对上）
+  const threadIdHits = (sessions.match(/threadId: s\.threadId|threadId: session\.threadId/g) ?? []).length;
+  assert.ok(threadIdHits >= 2, "GET 列表与 POST 创建都要返回 threadId");
+  const dock = await readClientFiles(["views/browser/browser-use.ts"]);
+  // 两把键（会话 uuid / threadId）任一匹配即同一会话：只认 threadId 会让 mock 与
+  // 旧数据下的右侧画面永远收起；只认 uuid 则真实链路永远不相等。
+  assert.match(dock, /function sameSession\(/);
+  assert.match(dock, /sameSession\(state\.currentId, dockSessionId\)/);
+  assert.match(dock, /sameSession\(sessionId, dockSessionId\)/);
+  // 守卫要先判类型：String(undefined) === "undefined" 能通过 id 正则
+  assert.match(dock, /typeof sessionId !== "string" \|\| !\/\^\[A-Za-z0-9_-\]\{1,128\}\$\//);
+  const types = await readClientFiles(["modules/types-api.ts"]);
+  assert.match(types, /threadId\?: string/);
 });

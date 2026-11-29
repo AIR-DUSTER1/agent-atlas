@@ -12,7 +12,16 @@
  *  - 所有错误转中文并带 400，前端直接展示，不需要自己翻译。
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parsedJsonOf } from "../http-body.js";
+import { parsedJsonOf } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：形状与 parseRoutingInput 顶层字段一致；
+// 「路由模型必须同时指定供应商与模型」等语义校验在服务层并被测试锁定。
+export const routingBodySchema = z.object({
+  enabled: z.unknown().optional(), backend: z.unknown().optional(), llm: z.unknown().optional(),
+  systemone: z.unknown().optional(), thresholds: z.unknown().optional(), limits: z.unknown().optional(),
+}).passthrough();
+export const routingTestBodySchema = z.object({ text: z.unknown().optional() }).passthrough();
 import { routingSnapshot, saveRoutingSettings } from "../routing-settings.js";
 import { runRouteStep } from "../../routing/route-step.js";
 import { getEnabledSubagents } from "../../subagent-state.js";

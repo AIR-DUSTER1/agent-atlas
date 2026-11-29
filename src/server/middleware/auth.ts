@@ -8,9 +8,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { verifyBearer } from "./auth-bearer.js";
-import { verifySessionRequest } from "./security/session.js";
-import { hasAuthorizedDeviceSession } from "./security/device.js";
-import { authRequired } from "./security/auth-mode.js";
+import { verifySessionRequest } from "../security/session.js";
+import { hasAuthorizedDeviceSession } from "../security/device.js";
+import { authRequired } from "../security/auth-mode.js";
 
 function currentToken(): string {
   return (process.env.AUTH_TOKEN ?? "").trim();

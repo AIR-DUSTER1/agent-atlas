@@ -12,7 +12,7 @@ import {
   sessionTtlHours, setSessionCookie, verifySessionRequest, verifySessionToken,
 } from "../../src/server/security/session.js";
 import { FailureRateLimiter, clientIp } from "../../src/server/security/rate-limit.js";
-import { isAuthEnabled } from "../../src/server/auth.js";
+import { isAuthEnabled } from "../../src/server/middleware/auth.js";
 import {
   deviceCookie, ensureDeviceIdentity, ensureDeviceSession, hasAuthorizedDeviceSession,
   isDirectLoopbackRequest, issueDeviceIdentity, verifyDeviceToken, deviceFromRequest, userIdentityForRequest,

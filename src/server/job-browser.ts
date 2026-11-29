@@ -86,6 +86,13 @@ const SITE_HOST: Record<JobPlatform, string> = {
 /** 单个平台的登录探针超时与等待时间。 */
 const LOGIN_PROBE_TIMEOUT_MS = 20_000;
 const LOGIN_PROBE_SETTLE_MS = 2_500;
+/**
+ * 浏览器启动超时：launchPersistentContext 不传 timeout 会无限等。
+ * 真实事故：容器内 Chrome 冷启动卡住 → 预检永远进不去、实时画面没有页面可截、
+ * job_collect 永不返回，用户只看到「登录预检中」+ 空白画面，最后反代超时断流。
+ * 宁可 45 秒后明确报「启动超时」，也不要挂死整条会话。
+ */
+const BROWSER_LAUNCH_TIMEOUT_MS = 45_000;
 
 export interface JobLoginStatus {
   /** 逐平台登录态；探针失败（超时/网络错误）按未登录处理，宁可让用户确认一次。 */
@@ -115,15 +122,26 @@ export async function checkJobLoginStatus(
     for (const platform of platforms) {
       const probe = LOGIN_PROBE[platform];
       let loggedIn = false;
+      // 状态文字必须逐平台推进：预检要跑 1-2 分钟（4 平台 × 探针 20s + 间隔），
+      // 只写死「登录预检中」时用户以为卡死（真实反馈）。
+      updateJobLive({
+        platform: JOB_PLATFORM_LABELS[platform],
+        message: `登录预检：检查 ${JOB_PLATFORM_LABELS[platform]}`,
+      });
       try {
-        await enqueue(async () => {
-          await page.goto(probe.url, { waitUntil: "domcontentloaded", timeout: LOGIN_PROBE_TIMEOUT_MS });
-          await page.waitForTimeout(LOGIN_PROBE_SETTLE_MS);
-          const current = (page.url() ?? "").toLowerCase();
-          if (!current || !current.includes(SITE_HOST[platform])) return;
+        // 这里**不能**再 enqueue：withPersistentBrowser 已经在外层占住了串行队列，
+        // 内部再排队会等一个永远不结束的 promise —— 外层等内层、内层等外层，
+        // 登录预检永久停在第一个平台（真实事故：状态一直「登录预检：检查 BOSS直聘」，
+        // 画面停在 about:blank，采集永不返回）。队列保证已由外层 enqueue 提供。
+        await page.goto(probe.url, { waitUntil: "domcontentloaded", timeout: LOGIN_PROBE_TIMEOUT_MS });
+        await page.waitForTimeout(LOGIN_PROBE_SETTLE_MS);
+        const current = (page.url() ?? "").toLowerCase();
+        if (!current || !current.includes(SITE_HOST[platform])) {
+          loggedIn = false;
+        } else {
           // 被踢到 probe.kickMarker 说明未登录；停在站内其它页面说明登录有效
           loggedIn = !current.includes(probe.kickMarker.toLowerCase());
-        });
+        }
       } catch {
         loggedIn = false;
       }
@@ -185,14 +203,29 @@ export async function withPersistentBrowser<T>(
     const dir = profileDir(dataDir);
     await fsp.mkdir(dir, { recursive: true });
     const { chromium } = await import("playwright-core");
-    const context = await chromium.launchPersistentContext(dir, {
-      executablePath: executable,
-      headless,
-      locale: "zh-CN",
-      viewport: { width: 1400, height: 900 },
-      acceptDownloads: false,
-      args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
-    });
+    // 外层超时必须自己兜：playwright 的 launch timeout 覆盖不到「等 profile 锁」
+    // 这类挂起（实测：残留进程占着 SingletonLock 时 launch 会一直等，45s 的
+    // launch timeout 不触发，整条采集就永久「启动采集浏览器中」）。
+    // 这里用 Promise.race 保证无论卡在哪个内部步骤，都能以明确错误结束。
+    let timer: NodeJS.Timeout | undefined;
+    const context = await Promise.race([
+      chromium.launchPersistentContext(dir, {
+        executablePath: executable,
+        headless,
+        locale: "zh-CN",
+        viewport: { width: 1400, height: 900 },
+        acceptDownloads: false,
+        args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
+        timeout: BROWSER_LAUNCH_TIMEOUT_MS,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`浏览器启动超时：${BROWSER_LAUNCH_TIMEOUT_MS / 1000} 秒内没有完成（profile 目录可能被残留进程占用，或容器资源不足）`)),
+          BROWSER_LAUNCH_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
     try {
       return await action(context);
     } finally {
@@ -516,7 +549,9 @@ export async function collectNativeJobs(
 ): Promise<CollectNativeResult> {
   // 实时画面从这里开始登记：无头容器里用户只能靠右侧画面/进度知道采集进行到哪。
   // finally 收口保证异常路径也不会留下悬挂的 live 状态。
-  beginJobLive("collecting", "预检", "登录预检中");
+  // 初始文案先写「启动采集浏览器」：浏览器冷启动在容器里可能要十几秒，
+  // 这段时间还没有页面可截，写「登录预检中」会让用户以为预检卡住。
+  beginJobLive("collecting", "预检", "启动采集浏览器中");
   let endMessage = "采集结束";
   try {
     // 登录预检单独开一次浏览器会话：采集本身要复用同一登录态，但预检的探针会

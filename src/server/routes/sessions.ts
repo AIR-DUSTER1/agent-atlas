@@ -4,13 +4,28 @@
  * 新建会话语义：{ kind: "agent" }（默认）/ { kind: "demo", demo: 1-4 }
  * / { kind: "external", agentId } / { kind: "estate" } / { kind: "job" }；兼容旧 { demo: N }。
  */
-import { parsedJsonOf, respondBadRequest } from "../http-body.js";
+import { parsedJsonOf, respondBadRequest } from "../middleware/http-body.js";
+import { z } from "zod";
+
+// 门控 schema：mode 消息与路由 400 契约逐字一致（集成测试断言 /mode 必须是/）。
+export const permissionBodySchema = z.object({
+  mode: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]], {
+    error: "mode 必须是 " + PERMISSION_MODES.join(" / ") + " 之一",
+  }),
+}).passthrough();
+// cleanup / compact / stop 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
+export const sessionOpBodySchema = z.object({}).passthrough();
+// 请求体 schema（终态声明）：会话创建的 kind 分支与宽容兼容语义在路由层，schema 只声明形状。
+export const createSessionBodySchema = z.object({
+  kind: z.unknown().optional(), demo: z.unknown().optional(), projectId: z.unknown().optional(),
+  title: z.unknown().optional(), agentId: z.unknown().optional(),
+}).passthrough();
 import { createSession, deleteSession, getSessionForUser, isDemo, listSessions, getTurnHistory, updatePermissionMode, type Session, type TurnRecord } from "../sessions.js";
 import { requireUserIdentity } from "../security/device.js";
 import { closeBrowserSession } from "../browser-use.js";
 import { getActiveProjectId } from "../projects.js";
 import { compactSession } from "../compaction.js";
-import { isPermissionMode, PERMISSION_MODES } from "../../agent/permission.js";
+import { isPermissionMode, PERMISSION_MODES, type PermissionMode } from "../../agent/permission.js";
 import { writeAudit } from "../audit.js";
 import { isSessionRunning, stopRun } from "../run-registry.js";
 
@@ -22,6 +37,10 @@ export async function handleSessions(res: import("node:http").ServerResponse, re
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(listSessions(userId).map((s) => ({
       id: s.id, kind: s.kind, agentProfileId: s.agentProfileId, demo: s.demo, agentId: s.agentId, projectId: s.projectId, title: s.title, createdAt: s.createdAt,
+      // threadId 是 Browser Use / job-live 的会话键（web-xxx），与 id 不同：
+      // 前端右侧画面要拿它跟工具返回的 sessionId 对齐，缺了就只能永远收起面板
+      // （真实事故：browser_open 成功、工具卡写「右侧已打开」，但画面不出现）。
+      threadId: s.threadId,
       permissionMode: s.permissionMode,
       pendingApproval: Boolean(s.pendingApproval),
       // 生成状态只能由服务端给：页面刷新后前端 state.streams 全丢，
@@ -55,7 +74,7 @@ export async function handleSessions(res: import("node:http").ServerResponse, re
         identity.deviceId,
       );
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ id: session.id, kind: session.kind, agentProfileId: session.agentProfileId, demo: session.demo, agentId: session.agentId, projectId: session.projectId, title: session.title, createdAt: session.createdAt }));
+      res.end(JSON.stringify({ id: session.id, kind: session.kind, agentProfileId: session.agentProfileId, demo: session.demo, agentId: session.agentId, projectId: session.projectId, title: session.title, createdAt: session.createdAt, threadId: session.threadId }));
     } catch (err) {
       respondBadRequest(res, req, err);
     }

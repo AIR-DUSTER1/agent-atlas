@@ -5,6 +5,18 @@
  * 限流用 limits.ts，停不下来的部分轮也入档。协议坑（done 是兜底写的，不进事件循环）见内。
  */
 import { config } from "../../config.js";
+import { z } from "zod";
+
+// 请求体 schema（终态声明）：对话/恢复入口的字段形状；message 内容、decision 结构的语义
+// 校验在图与 HITL 层（宽容降级语义保留），schema 只声明形状。useKnowledge 经
+// configurable 通道控制 retrieve_docs 门控（tools-rag.ts）。
+export const chatBodySchema = z.object({
+  sessionId: z.unknown().optional(), message: z.unknown().optional(), files: z.unknown().optional(),
+  headless: z.unknown().optional(), useKnowledge: z.unknown().optional(),
+}).passthrough();
+export const resumeBodySchema = z.object({
+  sessionId: z.unknown().optional(), decision: z.unknown().optional(), choice: z.unknown().optional(),
+}).passthrough();
 import { runGraphEvents } from "../stream.js";
 import { mockRun } from "../mock.js";
 import { assertChatInterval, acquireSessionSlot, acquireSessionSlotEventually } from "../limits.js";
@@ -241,9 +253,31 @@ async function streamToClient(
       collected.push(retryEvent);
       if (!res.writableEnded) writeEvent(res, retryEvent);
     }
+    // 诊断日志：这条 catch 之前完全不留痕，线上只能看到前端红条一句话
+    // （真实事故：线上报「Cannot read properties of undefined (reading 'map')」，
+    // 服务端日志一无所有，只能靠猜）。只记错误消息与堆栈帧，不记 prompt / 对话正文。
+    log("error", "chat_stream_failed", {
+      // X-Request-Id 由最外层中间件写到响应头，前端日志与这条服务端日志靠它对齐
+      requestId: String(res.getHeader("X-Request-Id") ?? ""),
+      sessionId: session.id,
+      kind: session.kind,
+      aborted: controller.signal.aborted,
+      message: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error
+        ? (err.stack ?? "").split("\n").slice(0, 8).map((line) => line.trim()).join(" | ")
+        : undefined,
+    });
     if (!controller.signal.aborted) {
       incCounter("agent_model_errors_total", { model: getActiveModelLabel() || "mock", reason: "stream" });
-      const message = friendlyModelError(err);
+      // 内部异常（TypeError 之类）不是用户能处理的，也不是模型可重试的错误：
+      // 附上请求 ID，用户贴图时能与服务端 chat_stream_failed 日志逐条对齐。
+      // 模型/网络类错误（含 HTTP 状态、超时、取消）保持原文，不加噪音。
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const modelFacing = /HTTP\s*\d{3}|timeout|timed out|abort|fetch failed|ECONN|ENOTFOUND/i.test(rawMessage);
+      const requestId = String(res.getHeader("X-Request-Id") ?? "").slice(0, 8);
+      const message = modelFacing || !requestId
+        ? friendlyModelError(err)
+        : `${friendlyModelError(err)}（请求 ID ${requestId}：这是内部处理异常，请把这一行反馈给开发者）`;
       collected.push({ type: "error", message });
       if (!clientGone) writeEvent(res, { type: "error", message });
     }
