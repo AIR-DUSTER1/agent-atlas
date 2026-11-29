@@ -6,6 +6,7 @@
  * 导航中时回退上一帧而不是抛错穿透到 HTTP 层。
  */
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import {
   absorbJobFrame, beginJobLive, clearJobProgress, drainJobProgress, endJobLive, getJobLiveScreenshot,
@@ -33,6 +34,7 @@ test("进度队列按 threadId 隔离；线程清空后不再发布；end 收尾
   resetJobLiveForTest();
 
   beginJobLive("login", "BOSS直聘", "等待扫码登录");
+
   assert.equal(drainJobProgress("thread-A").length, 0, "未绑定线程时不发布");
 
   setJobLiveThread("thread-A");
@@ -75,4 +77,17 @@ test("帧去重：内容相同 frameId 不动（前端不换 src 不闪），变
   assert.equal(absorbJobFrame(frameB), 2);
   assert.equal(absorbJobFrame(frameA), 3, "内容回退到旧画面也是一次真实变化");
   assert.ok(getJobLiveScreenshot()?.equals(frameA), "截图端点服务的是最新缓存帧");
+});
+
+test("采集启动链路的超时与进度契约（防挂死/防空白画面）", async () => {
+  // 真实事故：容器内 Chrome 冷启动卡住 → launchPersistentContext 无 timeout 无限等，
+  // 预检进不去、画面一帧没有、job_collect 永不返回，最后反代断成 network error。
+  const jobBrowser = await readFile(new URL("../../src/server/job-browser.ts", import.meta.url), "utf8");
+  assert.match(jobBrowser, /BROWSER_LAUNCH_TIMEOUT_MS = 45_000/);
+  assert.match(jobBrowser, /timeout: BROWSER_LAUNCH_TIMEOUT_MS/, "launchPersistentContext 必须带启动超时");
+  assert.match(jobBrowser, /登录预检：检查 \$\{JOB_PLATFORM_LABELS\[platform\]\}/, "预检必须逐平台推进状态文字");
+  assert.match(jobBrowser, /beginJobLive\("collecting", "预检", "启动采集浏览器中"\)/, "初始文案要说明是在启动浏览器");
+  const job = await readFile(new URL("../../src/server/job.ts", import.meta.url), "utf8");
+  assert.match(job, /JOB_BROWSER_START_TIMEOUT/);
+  assert.match(job, /采集浏览器启动超时（45 秒内没起来）/, "启动超时要翻译成可行动的中文说明");
 });

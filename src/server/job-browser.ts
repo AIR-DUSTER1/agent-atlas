@@ -86,6 +86,13 @@ const SITE_HOST: Record<JobPlatform, string> = {
 /** 单个平台的登录探针超时与等待时间。 */
 const LOGIN_PROBE_TIMEOUT_MS = 20_000;
 const LOGIN_PROBE_SETTLE_MS = 2_500;
+/**
+ * 浏览器启动超时：launchPersistentContext 不传 timeout 会无限等。
+ * 真实事故：容器内 Chrome 冷启动卡住 → 预检永远进不去、实时画面没有页面可截、
+ * job_collect 永不返回，用户只看到「登录预检中」+ 空白画面，最后反代超时断流。
+ * 宁可 45 秒后明确报「启动超时」，也不要挂死整条会话。
+ */
+const BROWSER_LAUNCH_TIMEOUT_MS = 45_000;
 
 export interface JobLoginStatus {
   /** 逐平台登录态；探针失败（超时/网络错误）按未登录处理，宁可让用户确认一次。 */
@@ -115,6 +122,12 @@ export async function checkJobLoginStatus(
     for (const platform of platforms) {
       const probe = LOGIN_PROBE[platform];
       let loggedIn = false;
+      // 状态文字必须逐平台推进：预检要跑 1-2 分钟（4 平台 × 探针 20s + 间隔），
+      // 只写死「登录预检中」时用户以为卡死（真实反馈）。
+      updateJobLive({
+        platform: JOB_PLATFORM_LABELS[platform],
+        message: `登录预检：检查 ${JOB_PLATFORM_LABELS[platform]}`,
+      });
       try {
         await enqueue(async () => {
           await page.goto(probe.url, { waitUntil: "domcontentloaded", timeout: LOGIN_PROBE_TIMEOUT_MS });
@@ -192,6 +205,8 @@ export async function withPersistentBrowser<T>(
       viewport: { width: 1400, height: 900 },
       acceptDownloads: false,
       args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
+      // 启动超时：容器内 Chrome 冷启动卡死时不能无限等（见常量注释）
+      timeout: BROWSER_LAUNCH_TIMEOUT_MS,
     });
     try {
       return await action(context);
@@ -516,7 +531,9 @@ export async function collectNativeJobs(
 ): Promise<CollectNativeResult> {
   // 实时画面从这里开始登记：无头容器里用户只能靠右侧画面/进度知道采集进行到哪。
   // finally 收口保证异常路径也不会留下悬挂的 live 状态。
-  beginJobLive("collecting", "预检", "登录预检中");
+  // 初始文案先写「启动采集浏览器」：浏览器冷启动在容器里可能要十几秒，
+  // 这段时间还没有页面可截，写「登录预检中」会让用户以为预检卡住。
+  beginJobLive("collecting", "预检", "启动采集浏览器中");
   let endMessage = "采集结束";
   try {
     // 登录预检单独开一次浏览器会话：采集本身要复用同一登录态，但预检的探针会

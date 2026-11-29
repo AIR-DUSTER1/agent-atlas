@@ -202,7 +202,7 @@ export interface CliOutcome {
   xlsxPath?: string;
   /** 未登录导致中止时，需要用户去登录的平台中文名（供工具层给模型直接指向动作）。 */
   needsLogin?: string[];
-  errorCode?: "JOB_DATA_DIR_UNWRITABLE" | "JOB_COLLECT_FAILED";
+  errorCode?: "JOB_DATA_DIR_UNWRITABLE" | "JOB_COLLECT_FAILED" | "JOB_BROWSER_START_TIMEOUT";
   /** false 表示确定性配置/环境错误，原样重试不会成功。 */
   retryable?: boolean;
   nextAction?: string;
@@ -261,6 +261,18 @@ export async function collectJobs(input: CollectInput): Promise<CliOutcome> {
         retryable: false,
         summary: `采集失败：求职数据目录不可写（${message}）。这不是岗位参数或登录问题。`,
         nextAction: "请在「设置 → 插件 → 求职岗位」把数据目录改为服务端可写目录；Docker 应使用 /data/job-data。不要原样重试 job_collect。",
+      };
+    }
+    // 浏览器启动超时（Playwright 原文是英文「Timeout 45000ms exceeded」）：
+    // 容器里 Chrome 冷启动卡住时，用户只能看到「运行中」加空白画面，必须翻译成
+    // 能行动的说明，否则会被误判为站点或参数问题而反复重试。
+    if (/Timeout \d+ms exceeded|launchPersistentContext.*timeout|browserType\.launch/i.test(message)) {
+      return {
+        ok: false,
+        errorCode: "JOB_BROWSER_START_TIMEOUT",
+        retryable: true,
+        summary: "采集失败：采集浏览器启动超时（45 秒内没起来）。容器内 Chrome 首启可能被资源受限拖住，或浏览器进程被杀。",
+        nextAction: "稍等片刻再试一次；连续超时请检查容器内存与 /dev/shm（Chrome 需要 ≥1GB 可用内存，/dev/shm 建议 512MB+），并确认镜像内 Chromium 可执行。不要连续狂点重试。",
       };
     }
     return {

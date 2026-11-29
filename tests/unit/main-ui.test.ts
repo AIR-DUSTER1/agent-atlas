@@ -121,6 +121,11 @@ test("求职采集实时画面：dock 支持 job 源且不抢占 Browser Use 会
   assert.match(dock, /\/api\/job\/browser\/screenshot/);
   assert.match(dock, /jobIdlePolls >= 2/, "连续无活动才收起，防止阶段空窗闪退");
   assert.match(dock, /采集浏览器启动后（登录预检 → 逐平台采集）画面会在这里实时更新/);
+  // 有帧之前必须保留空状态并说明在等什么：浏览器冷启动期间画布本来就是空的，
+  // 若拿到 view 就隐藏空态，用户只会看到一块纯黑（真实反馈「画面打开但没有采集页面」）。
+  assert.match(dock, /const hasFrame = view\.frameId > 0/);
+  assert.match(dock, /emptyVisible: !hasFrame/);
+  assert.match(dock, /正在启动采集浏览器/);
   // 防闪烁双闸：服务端只在内容变化时推进 frameId；前端只在 frameId 变化时换
   // img src（时间戳当 v 会让 img 每次轮询重载，画面必然一直闪 —— 真实事故）。
   assert.match(dock, /view\.frameId !== lastJobFrameId/);

@@ -121,6 +121,10 @@ function applyJobView(view: JobLiveView): void {
   // 合并保住旧值，img 完全不动。
   const frameChanged = view.frameId !== lastJobFrameId;
   if (frameChanged) lastJobFrameId = view.frameId;
+  // 有帧之前（浏览器冷启动 / 登录预检探针还没导航）画布是空的：
+  // 此时必须保留空状态并说清在等什么，否则用户看到一块纯黑以为采集卡死
+  // （真实反馈：右侧画面打开了但没有任何页面）。
+  const hasFrame = view.frameId > 0;
   publish({
     visible: true,
     title,
@@ -129,7 +133,13 @@ function applyJobView(view: JobLiveView): void {
     stateText: view.message,
     stateTone: "busy",
     ...(frameChanged ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
-    emptyVisible: false,
+    emptyVisible: !hasFrame,
+    ...(hasFrame
+      ? {}
+      : {
+          emptyTitle: /启动/.test(view.message) ? "正在启动采集浏览器" : "等待首个画面",
+          emptyDetail: "浏览器起来后会在这里实时显示采集页面；若长时间停在这里，请查看聊天区的提示",
+        }),
   });
 }
 
