@@ -63,11 +63,25 @@ const gatewayApplying = ref(false);
 const dialects = computed(() => store.config?.dialects || []);
 const effectiveDialect = computed(() => {
   if (mfForm.value.dialect !== "auto") return mfForm.value.dialect;
-  return store.config?.reasoning?.dialect || "none";
+  // 编辑已有模型时用该模型自己的解析结果（服务端按网关地址/模型名/协议识别），
+  // 不再退回「当前启用模型」的方言——那在编辑非启用模型时是错的。
+  return editingModel.value?.reasoningDialect || store.config?.reasoning?.dialect || "none";
+});
+/**
+ * 按模型特征自动识别命中：表单仍是 auto 且服务端解析出具体方言（非 none）。
+ * 命中时隐藏「思考等级划分方式」手选下拉（显示识别结果），识别不到才让用户手选。
+ */
+const autoDialectMatched = computed(() => {
+  if (mfForm.value.dialect !== "auto") return false;
+  return Boolean(editingModel.value?.reasoningDialect) && effectiveDialect.value !== "none";
+});
+const dialectEntry = computed(() => dialects.value.find((x) => x.id === effectiveDialect.value));
+const autoDialectLabel = computed(() => {
+  const d = dialectEntry.value;
+  return d ? `${d.label} —— ${d.vendor}（请求字段 ${d.field}）` : "";
 });
 const levelOptions = computed(() => {
-  const d = dialects.value.find((x) => x.id === effectiveDialect.value);
-  return d?.levels || [{ id: "default", label: "供应商默认", desc: "" }];
+  return dialectEntry.value?.levels || [{ id: "default", label: "供应商默认", desc: "" }];
 });
 /** 下拉选项：antdv Select 用 options 数组（不再写 <option>）。 */
 const dialectSelectOptions = computed(() => [
@@ -78,7 +92,11 @@ const levelSelectOptions = computed(() =>
   levelOptions.value.map((lv) => ({ value: lv.id, label: lv.label })));
 const dialectHint = computed(() => {
   if (mfForm.value.dialect === "auto") {
-    return `当前自动识别为「${store.config?.reasoning?.dialectLabel || "—"}」`;
+    if (autoDialectMatched.value) return `已按模型特征识别为「${dialectEntry.value?.label || "—"}」`;
+    // 新增模型（还没有服务端解析结果）与识别失败两种情况都让用户能看到手选兜底
+    return editingModel.value
+      ? "未能按模型特征识别，请手动选择划分方式"
+      : "保存后按模型特征自动识别；识别不到时可回来手动选择";
   }
   const d = dialects.value.find((x) => x.id === mfForm.value.dialect);
   return d ? `请求字段 ${d.field}` : "";
@@ -376,7 +394,9 @@ onMounted(() => {
 
           <label class="field">
             <span class="field-label">思考等级划分方式 <em id="mf-dialect-hint" class="key-state">{{ dialectHint }}</em></span>
-            <Select id="mf-dialect" v-model:value="mfForm.dialect" :options="dialectSelectOptions" />
+            <!-- 按模型特征自动识别命中时隐藏手选下拉，展示识别结果；识别不到才手选 -->
+            <Select v-if="!autoDialectMatched" id="mf-dialect" v-model:value="mfForm.dialect" :options="dialectSelectOptions" />
+            <span v-else id="mf-dialect-auto" class="reason-scheme">{{ autoDialectLabel }}</span>
           </label>
 
           <label class="field">

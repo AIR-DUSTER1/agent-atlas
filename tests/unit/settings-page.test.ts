@@ -111,6 +111,22 @@ test("模型与供应商采用左栏选择、右栏模型详情", async () => {
   assert.doesNotMatch(html, /「启用」的供应商 \+ 它当前的模型决定聊天用哪个模型/);
 });
 
+test("思考等级划分方式按模型特征自动识别：命中隐藏手选，识别不到才展示", async () => {
+  const app = await readClientFiles(["views/models-panel-vue.vue"]);
+  // 命中判定：表单仍是 auto 且服务端解析出具体方言（非 none）——服务端已按
+  // 网关地址 → 模型名 → 协议识别（reasoning.ts detectDialect），UI 不再重复实现规则。
+  assert.match(app, /const autoDialectMatched = computed/);
+  assert.match(app, /mfForm\.value\.dialect !== "auto"\) return false/);
+  assert.match(app, /effectiveDialect\.value !== "none"/);
+  // 编辑非启用模型时必须用该模型自己的解析结果，而不是退回当前启用模型的方言
+  assert.match(app, /editingModel\.value\?\.reasoningDialect \|\| store\.config\?\.reasoning\?\.dialect/);
+  // 模板：命中隐藏 Select 展示识别结果；未命中保留 #mf-dialect 手选兜底
+  assert.match(app, /<Select v-if="!autoDialectMatched" id="mf-dialect"/);
+  assert.match(app, /v-else id="mf-dialect-auto"/);
+  assert.match(app, /已按模型特征识别为/);
+  assert.match(app, /未能按模型特征识别，请手动选择划分方式/);
+});
+
 test("新增与编辑供应商使用独立弹窗，左栏选中态不再被创建态覆盖", async () => {
   const html = await readClientIndexHtml();
   // M4 4.3：供应商弹窗迁往 Vue 组件，结构契约在组件模板上断言
