@@ -192,6 +192,17 @@ test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 r
   assert.match(toolsRag, /不要调用本工具重试/, "回执必须劝阻模型重试");
 });
 
+test("composer chip 度量统一：antdv 渲染的权限 chip 压平为原生度量", async () => {
+  // 真实事故：权限 chip 是 antdv Button（34px 高 / 13px 字 / 自带内阴影），原生 chip
+  // 是 29px / 11.5px——同一行相邻高度字号都不同，旁边的知识库按钮看起来像样式不统一。
+  // 实测修复后四个 chip 全部 29px / 11.5px / 999px 圆角 / 无阴影。
+  const css = await readFile(new URL("../../src/client/styles/shared/composer.css", import.meta.url), "utf8");
+  assert.match(css, /#composer-bar \.cm-chip\.ant-btn \{/);
+  assert.match(css, /height: auto;/);
+  assert.match(css, /font-size: 11\.5px;/);
+  assert.match(css, /box-shadow: none;/);
+});
+
 test("没有项目时首屏和新建对话直接进入 Agent 选择页", async () => {
   const main = await readClientFiles(["main.ts"]);
   // M4 4.5：欢迎态文案由 stores/topbar.ts 派生，welcome-head-vue.vue 渲染
