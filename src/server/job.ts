@@ -266,7 +266,7 @@ export async function collectJobs(input: CollectInput): Promise<CliOutcome> {
     // 浏览器启动超时（Playwright 原文是英文「Timeout 45000ms exceeded」）：
     // 容器里 Chrome 冷启动卡住时，用户只能看到「运行中」加空白画面，必须翻译成
     // 能行动的说明，否则会被误判为站点或参数问题而反复重试。
-    if (/Timeout \d+ms exceeded|launchPersistentContext.*timeout|browserType\.launch/i.test(message)) {
+    if (/浏览器启动超时|Timeout \d+ms exceeded|launchPersistentContext.*timeout|browserType\.launch/i.test(message)) {
       return {
         ok: false,
         errorCode: "JOB_BROWSER_START_TIMEOUT",

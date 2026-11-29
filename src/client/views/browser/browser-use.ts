@@ -124,6 +124,9 @@ function applyJobView(view: JobLiveView): void {
   // 有帧之前（浏览器冷启动 / 登录预检探针还没导航）画布是空的：
   // 此时必须保留空状态并说清在等什么，否则用户看到一块纯黑以为采集卡死
   // （真实反馈：右侧画面打开了但没有任何页面）。
+  // frameId=0 表示服务端还没有任何帧，此时连 src 都不能设：请求
+  // /api/job/browser/screenshot?v=0 必然 404（实测），img 报错后还会拖慢
+  // 首次出图。等 frameId≥1 再挂 src。
   const hasFrame = view.frameId > 0;
   publish({
     visible: true,
@@ -132,7 +135,7 @@ function applyJobView(view: JobLiveView): void {
     meta: `已采集 ${view.collected} 条 · ${new Date(view.startedAt).toLocaleTimeString()} 开始`,
     stateText: view.message,
     stateTone: "busy",
-    ...(frameChanged ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
+    ...(frameChanged && hasFrame ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
     emptyVisible: !hasFrame,
     ...(hasFrame
       ? {}

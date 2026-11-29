@@ -129,7 +129,8 @@ test("求职采集实时画面：dock 支持 job 源且不抢占 Browser Use 会
   // 防闪烁双闸：服务端只在内容变化时推进 frameId；前端只在 frameId 变化时换
   // img src（时间戳当 v 会让 img 每次轮询重载，画面必然一直闪 —— 真实事故）。
   assert.match(dock, /view\.frameId !== lastJobFrameId/);
-  assert.match(dock, /frameChanged \? \{ screenshotSrc/);
+  // frameId=0 时服务端还没有任何帧，连 src 都不能设（v=0 必然 404，实测）
+  assert.match(dock, /frameChanged && hasFrame \? \{ screenshotSrc/);
   assert.match(dock, /lastJobFrameId = -1;/, "重开面板强制拉一帧新画面");
   // Vue 端 screenReady 重置必须跟随 src 变化，不能跟着快照推送走（状态文本
   // 变化时 img 不触发 load，无条件重置会把画面隐藏且不再恢复）。

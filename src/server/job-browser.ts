@@ -129,14 +129,19 @@ export async function checkJobLoginStatus(
         message: `登录预检：检查 ${JOB_PLATFORM_LABELS[platform]}`,
       });
       try {
-        await enqueue(async () => {
-          await page.goto(probe.url, { waitUntil: "domcontentloaded", timeout: LOGIN_PROBE_TIMEOUT_MS });
-          await page.waitForTimeout(LOGIN_PROBE_SETTLE_MS);
-          const current = (page.url() ?? "").toLowerCase();
-          if (!current || !current.includes(SITE_HOST[platform])) return;
+        // 这里**不能**再 enqueue：withPersistentBrowser 已经在外层占住了串行队列，
+        // 内部再排队会等一个永远不结束的 promise —— 外层等内层、内层等外层，
+        // 登录预检永久停在第一个平台（真实事故：状态一直「登录预检：检查 BOSS直聘」，
+        // 画面停在 about:blank，采集永不返回）。队列保证已由外层 enqueue 提供。
+        await page.goto(probe.url, { waitUntil: "domcontentloaded", timeout: LOGIN_PROBE_TIMEOUT_MS });
+        await page.waitForTimeout(LOGIN_PROBE_SETTLE_MS);
+        const current = (page.url() ?? "").toLowerCase();
+        if (!current || !current.includes(SITE_HOST[platform])) {
+          loggedIn = false;
+        } else {
           // 被踢到 probe.kickMarker 说明未登录；停在站内其它页面说明登录有效
           loggedIn = !current.includes(probe.kickMarker.toLowerCase());
-        });
+        }
       } catch {
         loggedIn = false;
       }
@@ -198,16 +203,29 @@ export async function withPersistentBrowser<T>(
     const dir = profileDir(dataDir);
     await fsp.mkdir(dir, { recursive: true });
     const { chromium } = await import("playwright-core");
-    const context = await chromium.launchPersistentContext(dir, {
-      executablePath: executable,
-      headless,
-      locale: "zh-CN",
-      viewport: { width: 1400, height: 900 },
-      acceptDownloads: false,
-      args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
-      // 启动超时：容器内 Chrome 冷启动卡死时不能无限等（见常量注释）
-      timeout: BROWSER_LAUNCH_TIMEOUT_MS,
-    });
+    // 外层超时必须自己兜：playwright 的 launch timeout 覆盖不到「等 profile 锁」
+    // 这类挂起（实测：残留进程占着 SingletonLock 时 launch 会一直等，45s 的
+    // launch timeout 不触发，整条采集就永久「启动采集浏览器中」）。
+    // 这里用 Promise.race 保证无论卡在哪个内部步骤，都能以明确错误结束。
+    let timer: NodeJS.Timeout | undefined;
+    const context = await Promise.race([
+      chromium.launchPersistentContext(dir, {
+        executablePath: executable,
+        headless,
+        locale: "zh-CN",
+        viewport: { width: 1400, height: 900 },
+        acceptDownloads: false,
+        args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
+        timeout: BROWSER_LAUNCH_TIMEOUT_MS,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`浏览器启动超时：${BROWSER_LAUNCH_TIMEOUT_MS / 1000} 秒内没有完成（profile 目录可能被残留进程占用，或容器资源不足）`)),
+          BROWSER_LAUNCH_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
     try {
       return await action(context);
     } finally {
