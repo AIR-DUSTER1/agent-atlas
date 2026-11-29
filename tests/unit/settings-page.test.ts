@@ -25,7 +25,10 @@ test("设置入口固定在左下，顶栏不再散放记忆/统计/设置按钮
   const topbar = html.slice(html.indexOf('<header id="topbar">'), html.indexOf("</header>"));
   assert.doesNotMatch(topbar, /id="(memories|stats|settings)-btn"/);
   assert.doesNotMatch(topbar, /id="provider-btn"|class="provider-switch"/);
-  assert.match(html, /id="cm-model"/);
+  // 模型 chip 迁入组件库 Button（composer-chip-vue.vue）：静态帧只留挂载点
+  assert.match(html, /id="cm-model-mount"/);
+  const panel = await readClientFiles(["views/chat/composer-chip-vue.vue"]);
+  assert.match(panel, /:id="chipId" class="cm-chip"/);
   assert.match(html, /<div class="side-footer">[\s\S]*id="settings-btn"[\s\S]*id="side-model"/);
 });
 

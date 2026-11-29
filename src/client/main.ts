@@ -97,6 +97,11 @@ async function init(): Promise<void> {
   installConfigFieldHydration();
   loadLocal();
   initIconHydration();
+  // composer 菜单型 chip（模型/思考）必须在 applyConfigState 之前挂载：
+  // renderComposerBar 会命令式写入 #cm-model/.cm-text 文本，挂载晚了首次填充
+  // 会空转（真实事故：重载后模型 chip 文字为空）。知识库 chip 同理在
+  // knowledge-chip.ts 的 init 里挂载（其文本是常量，时序要求宽松）。
+  await import("./views/chat/composer-chips.js").then((m) => m.mountComposerMenuChips()).catch(() => {});
   // M4 4.6：执行流程面板 + 附件 chips 启动即挂载（由 store 驱动显示）
   void import("./views/chat/workflow-plan-vue.js").then((m) => m.mountWorkflowPlanVue()).catch(() => {});
   void import("./views/chat/attach-chips-vue.js").then((m) => m.mountAttachChipsVue()).catch(() => {});
@@ -198,10 +203,10 @@ async function init(): Promise<void> {
   on("sidebar-toggle", "click", () => setSidebarOpen(!$("sidebar")?.classList.contains("open")));
   on("sidebar-scrim", "click", () => setSidebarOpen(false));
 
-  // 输入框上方：模型 / 思考等级 / 会话权限快捷切换
-  // M4 4.5：权限 chip 由 perm-chip-vue.vue 渲染；必须**在绑定前同步挂载**，
-  // 否则 on() 找不到 #cm-perm（异步 import 会晚于绑定）。挂载模块内部再
-  // 动态 import Vue 与 pinia，所以这里不把裸包名带进静态图。
+  // 输入框上方：模型 / 思考等级 / 会话权限 / 知识库快捷切换（全部统一为组件库 Button）
+  // 权限 chip 由 perm-chip-vue.vue 渲染（挂载时序见 init 顶部的 composer-chips 说明，
+  // 这里只需保证 on() 绑定前 #cm-perm 已存在）。挂载模块内部再动态 import Vue 与
+  // pinia，所以这里不把裸包名带进静态图。
   await import("./views/app/topbar-vue.js").then((m) => m.mountShellHeadsVue()).catch(() => {});
   on("cm-model", "click", (e) => {
     e.stopPropagation();

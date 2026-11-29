@@ -172,10 +172,13 @@ test("消息流有回到底部按钮与未读累计", async () => {
 test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 retrieve_docs", async () => {
   const html = await readClientIndexHtml();
   const chip = await readClientFiles(["views/chat/knowledge-chip.ts"]);
+  const chipVue = await readClientFiles(["views/chat/composer-chip-vue.vue"]);
   const turn = await readClientFiles(["stream/turn.ts"]);
-  // chip 常驻 DOM 但默认隐藏；可见性与激活态都由插件状态决定
-  assert.match(html, /id="cm-knowledge" class="cm-chip hidden"/);
-  assert.match(html, /aria-pressed="false"/);
+  // chip 本体是组件库 Button（与其它 chip 统一度量）；静态帧只留隐藏的挂载容器
+  assert.match(html, /id="knowledge-chip-mount" class="hidden"/);
+  assert.match(chipVue, /:id="chipId" class="cm-chip"/);
+  assert.match(chip, /mountKnowledgeChip/);
+  assert.match(chip, /arrow: false/, "知识库是开关不是菜单，无下拉箭头");
   assert.match(chip, /data\?\.enabled\?\.rag === true/, "RAG 插件未启用时 chip 不得出现");
   assert.match(chip, /state\.knowledgeEnabled = !state\.knowledgeEnabled/);
   assert.match(chip, /saveLocal\(\)/, "开关是持久偏好");
@@ -192,11 +195,25 @@ test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 r
   assert.match(toolsRag, /不要调用本工具重试/, "回执必须劝阻模型重试");
 });
 
-test("composer chip 度量统一：antdv 渲染的权限 chip 压平为原生度量", async () => {
+test("composer chip 度量统一：四枚 chip 全部组件库 Button 并压平为紧凑度量", async () => {
   // 真实事故：权限 chip 是 antdv Button（34px 高 / 13px 字 / 自带内阴影），原生 chip
-  // 是 29px / 11.5px——同一行相邻高度字号都不同，旁边的知识库按钮看起来像样式不统一。
-  // 实测修复后四个 chip 全部 29px / 11.5px / 999px 圆角 / 无阴影。
+  // 是 29px / 11.5px——同一行相邻高度字号都不同。现已全部统一为组件库 Button，
+  // 并压平为 29px / 11.5px / 999px 圆角 / 无阴影（浏览器实测逐项一致）。
+  const html = await readClientIndexHtml();
+  const app = await readClientFiles(["main.ts", "views/chat/composer-chips.ts", "views/chat/composer-chip-vue.vue"]);
   const css = await readFile(new URL("../../src/client/styles/shared/composer.css", import.meta.url), "utf8");
+  // 静态帧不得再有原生 chip 按钮（全部走挂载点）
+  assert.doesNotMatch(html, /<button id="cm-(model|thinking|knowledge)"/);
+  assert.match(html, /id="cm-model-mount"/);
+  assert.match(html, /id="cm-thinking-mount"/);
+  assert.match(html, /id="knowledge-chip-mount"/);
+  // 挂载必须在 click 绑定之前同步完成（on() 找不到元素会静默跳过）
+  assert.match(app, /mountComposerMenuChips/);
+  assert.ok(
+    app.indexOf("mountComposerMenuChips") < app.indexOf('on("cm-model"'),
+    "composer chip 挂载必须先于 main.ts 的 click 绑定",
+  );
+  // 统一度量规则
   assert.match(css, /#composer-bar \.cm-chip\.ant-btn \{/);
   assert.match(css, /height: auto;/);
   assert.match(css, /font-size: 11\.5px;/);
