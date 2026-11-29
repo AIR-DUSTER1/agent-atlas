@@ -45,6 +45,28 @@ export interface AgentProfile {
   toolRetryPolicy?: AgentToolRetryPolicy;
   /** 可选：消息与工具结果预算；未配置时使用 workflow 的安全默认值。 */
   contextPolicy?: Partial<AgentContextPolicy>;
+  /**
+   * 可选：执行前必须由用户明确给到的槽位（如检索城市）。
+   *
+   * 为什么需要：需求分析由模型判定，遇到「其余条件都齐全、只缺一个执行前提」时
+   * 模型常判 understood=true 再在回答正文里追问 —— 澄清卡不出现，用户只能手打，
+   * 任务看起来卡住（真实事故：租房给了户型/预算/配套但没给城市）。
+   * 提示词已写「必须澄清」，但 reasoning 型网关实测两次都不遵守，所以在分析节点
+   * 之后用确定性检测兜底：用户消息里没出现该槽位的任何候选词就直接生成澄清卡。
+   */
+  clarifySlots?: readonly ProfileClarifySlot[];
+}
+
+/** 执行前必须确认的槽位（目前只用于城市这类强前提）。 */
+export interface ProfileClarifySlot {
+  /** 槽位标识，用于测试与日志（如 "city"）。 */
+  id: string;
+  /** 澄清卡题面。 */
+  question: string;
+  /** 用户消息里出现任意一个词即视为已提供；同义写法都列上。 */
+  detect: readonly string[];
+  /** 选项：至少两个，前端允许用户自定义输入补充。 */
+  options: readonly { id: string; label: string; description?: string }[];
 }
 
 /** 会话 kind 到 profile 的派生规则；demo / external 没有可执行 profile。 */
