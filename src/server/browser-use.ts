@@ -25,6 +25,8 @@ const SWEEP_INTERVAL_MS = 60_000;
 const NAVIGATION_TIMEOUT_MS = 25_000;
 const ACTION_TIMEOUT_MS = 12_000;
 const SCREENSHOT_TIMEOUT_MS = 12_000;
+/** 浏览器进程启动上限；挂起时以明确错误结束，不让单例 launching 变永久死锁。 */
+const BROWSER_LAUNCH_TIMEOUT_MS = 45_000;
 const POST_ACTION_SETTLE_MS = 450;
 const TEXT_LIMIT = 6_000;
 const ELEMENT_LIMIT = 80;
@@ -124,11 +126,25 @@ async function getBrowser(): Promise<Browser> {
   if (!executablePath) throw new Error(getBrowserUsePublicStatus().error || "未找到可用浏览器");
   launching = (async () => {
     const { chromium } = await import("playwright-core");
-    const browser = await chromium.launch({
-      executablePath,
-      headless: true,
-      args: browserLaunchArgs(),
-    });
+    // 启动超时必须自己兜：launching 是单例 promise，一旦它永远不结束，
+    // 后续所有 Browser Use 调用都会等同一个死 promise（整个能力直到重启才恢复）。
+    // 与求职采集同一套防线：playwright 自带 timeout + 外层 Promise.race 双保险。
+    let timer: NodeJS.Timeout | undefined;
+    const browser = await Promise.race([
+      chromium.launch({
+        executablePath,
+        headless: true,
+        args: browserLaunchArgs(),
+        timeout: BROWSER_LAUNCH_TIMEOUT_MS,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`浏览器启动超时：${BROWSER_LAUNCH_TIMEOUT_MS / 1000} 秒内没有完成（容器资源不足或浏览器进程被拦截）`)),
+          BROWSER_LAUNCH_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
     browser.on("disconnected", () => {
       if (sharedBrowser === browser) sharedBrowser = null;
       for (const item of sessions.values()) item.state.error = "浏览器进程已退出，请重新打开页面";
@@ -422,9 +438,15 @@ function elementLocator(session: BrowserSession, ref: string): Locator {
 export async function actOnBrowser(
   rawSessionId: unknown,
   action: "click" | "type" | "press" | "select",
-  input: { ref?: string; text?: string; key?: string; value?: string; submit?: boolean },
+  input: { ref?: string; text?: string; key?: string; value?: string; submit?: boolean } = {},
 ): Promise<BrowserToolResult> {
   const session = requireSession(rawSessionId);
+  // 工具参数来自模型，缺参时不能让它变成 TypeError（真实事故形态：
+  // 直接读 input.ref / input.key 会在 input 为 undefined 时抛
+  // "Cannot read properties of undefined"）。这里统一给中文可行动提示。
+  if (!input || typeof input !== "object") {
+    throw new Error("操作参数缺失：click/type/select 需要 { ref }，press 需要 { key }，请先 browser_snapshot 获取元素引用");
+  }
   return enqueue(session, async () => {
     const page = latestPage(session);
     if (action === "press") {
