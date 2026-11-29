@@ -24,6 +24,7 @@ export const LS_PROJECT_VIEW = "lg-agent-project-view";
 export const LS_PROJ_COLLAPSED = "lg-agent-proj-collapsed";
 export const LS_THEME = "lg-agent-theme";
 export const LS_CONTINUOUS_TURNS = "lg-agent-continuous-turns";
+export const LS_KNOWLEDGE = "lg-agent-knowledge-enabled";
 
 
 const createInitialState = (): AppState => ({
@@ -51,6 +52,7 @@ const createInitialState = (): AppState => ({
   pendingFiles: [],
   continuousTurns: {},
   goalDraft: false,
+  knowledgeEnabled: false,
 });
 
 /** 终态状态源：legacy 业务继续 import state，但底层已是共享 Pinia store。 */
@@ -115,6 +117,8 @@ export function loadLocal(): void {
     // 折叠只是显示偏好：过滤非字符串脏值，避免分组头判定失效。
     state.projCollapsed = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
   } catch { state.projCollapsed = []; }
+  // 知识库开关：布尔偏好，坏值一律回退关闭（默认不检索）。
+  state.knowledgeEnabled = localStorage.getItem(LS_KNOWLEDGE) === "1";
 }
 
 export function saveLocal(): void {
@@ -127,6 +131,7 @@ export function saveLocal(): void {
       localStorage.setItem(LS_PROJECT_VIEW, state.projectView);
       localStorage.setItem(LS_PROJ_COLLAPSED, JSON.stringify(state.projCollapsed));
       localStorage.setItem(LS_CONTINUOUS_TURNS, JSON.stringify(state.continuousTurns));
+      localStorage.setItem(LS_KNOWLEDGE, state.knowledgeEnabled ? "1" : "0");
       localStorage.setItem(LS_SESSIONS, JSON.stringify(
         state.sessions.map((s) => ({
           id: s.id, kind: s.kind, agentProfileId: s.agentProfileId,

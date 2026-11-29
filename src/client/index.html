@@ -155,6 +155,13 @@
           </div>
           <!-- M4 批次 4.5：权限 chip（按钮 + 菜单容器）由 perm-chip-vue.vue 渲染 -->
           <div id="perm-chip-mount"></div>
+          <!-- 知识库开关：仅 RAG 插件启用时由 composer-bar.ts 显示；点击切换，
+               关闭时本轮 chat 携带 useKnowledge:false 门控 retrieve_docs -->
+          <div class="cm-group">
+            <button id="cm-knowledge" class="cm-chip hidden" type="button" aria-pressed="false" title="知识库检索：开启后本轮对话可检索知识库（需在设置→插件中启用并配置 RAG 服务）">
+              <span class="cm-ic"><i class="ui-icon" data-icon="BookOpen" aria-hidden="true"></i></span><span class="cm-text">知识库</span>
+            </button>
+          </div>
           <div class="cm-spacer"></div>
         </div>
         <div id="input-box">

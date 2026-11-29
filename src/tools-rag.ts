@@ -19,13 +19,24 @@ import { isPluginEnabled } from "./plugin-state.js";
 const RESULT_TEXT_LIMIT = 6_000;
 
 export const retrieveDocs = tool(
-  async ({ query, topK }) => {
+  async ({ query, topK }, config?: { configurable?: Record<string, unknown> }) => {
     if (!isPluginEnabled("rag")) {
       return JSON.stringify({
         query,
         hits: [],
         error: "知识库插件已停用",
         note: "请在「设置 → 插件」中启用知识库后再检索。",
+      });
+    }
+    // 会话级开关（composer 知识库按钮）：configurable.use_knowledge === false 表示
+    // 用户本轮明确关闭知识库。工具仍注册在工具集里（图按轮构建，逐轮换工具集成本
+    // 高），但门控让调用得到明确中文回执，模型据此改用自身知识回答，不要重试。
+    if (config?.configurable?.use_knowledge === false) {
+      return JSON.stringify({
+        query,
+        hits: [],
+        error: "知识库功能已关闭",
+        note: "用户本轮关闭了知识库检索：请基于你已有的知识回答，不要调用本工具重试；如认为检索确实必要，可以建议用户在输入框上方重新打开「知识库」。",
       });
     }
     try {

@@ -143,6 +143,9 @@ export async function send(): Promise<void> {
     message,
     ...(fileRefs.length ? { files: fileRefs } : {}),
     ...(goal ? { continuous: true } : {}),
+    // 知识库开关：默认关闭（composer 知识库按钮激活后才检索）；服务端缺省视为开启
+    // 以兼容不携带该字段的调用方，所以关闭时必须显式传 false。
+    ...(state.knowledgeEnabled ? {} : { useKnowledge: false }),
   }, ablock, sid);
 }
 

@@ -121,11 +121,44 @@ test("求职采集实时画面：dock 支持 job 源且不抢占 Browser Use 会
   assert.match(dock, /\/api\/job\/browser\/screenshot/);
   assert.match(dock, /jobIdlePolls >= 2/, "连续无活动才收起，防止阶段空窗闪退");
   assert.match(dock, /采集浏览器启动后（登录预检 → 逐平台采集）画面会在这里实时更新/);
+  // 防闪烁双闸：服务端只在内容变化时推进 frameId；前端只在 frameId 变化时换
+  // img src（时间戳当 v 会让 img 每次轮询重载，画面必然一直闪 —— 真实事故）。
+  assert.match(dock, /view\.frameId !== lastJobFrameId/);
+  assert.match(dock, /frameChanged \? \{ screenshotSrc/);
+  assert.match(dock, /lastJobFrameId = -1;/, "重开面板强制拉一帧新画面");
+  // Vue 端 screenReady 重置必须跟随 src 变化，不能跟着快照推送走（状态文本
+  // 变化时 img 不触发 load，无条件重置会把画面隐藏且不再恢复）。
+  const dockVue = await readClientFiles(["views/browser/browser-dock-vue.vue"]);
+  assert.match(dockVue, /watch\(screenshotSrc, \(\) => \{ screenReady\.value = false; \}\)/);
+  assert.doesNotMatch(dockVue, /store\.apply\(window\.__agentatlasBrowserDock \?\? null\);\s*screenReady\.value = false/);
   // chat 流收到 job_progress 必须驱动画面打开
   assert.match(events, /case "job_progress":[\s\S]*notifyJobLiveProgress/);
   // 设置页登录也走同一画面（无头容器里扫码全靠它）
   const jobStore = await readClientFiles(["stores/job/job.ts"]);
   assert.match(jobStore, /notifyJobLiveProgress/);
+});
+
+test("地址栏可手动导航：点击编辑 + 双源端点 + 服务端 SSRF 防线", async () => {
+  // 用户在右侧画面输入网址 → 导航被看的浏览器。服务端浏览器替用户访问内网
+  // 地址是真实的 SSRF 读取向量（截图会回传给用户），URL 必须过统一防线。
+  const dockVue = await readClientFiles(["views/browser/browser-dock-vue.vue"]);
+  assert.match(dockVue, /browser-dock-url-input/);
+  assert.match(dockVue, /__agentatlasBrowserDockCommands\?\.navigate\?\./, "Vue 只发命令意图，不发请求");
+  // 默认态必须保留只读 span 文本契约（e2e 断言 #browser-dock-url 的 toHaveText）
+  assert.match(dockVue, /id="browser-dock-url"\s+class="browser-dock-url browser-dock-url-editable"/);
+
+  const dock = await readClientFiles(["views/browser/browser-use.ts"]);
+  assert.match(dock, /\/api\/job\/browser\/navigate/);
+  assert.match(dock, /\/api\/browser\/sessions\/\$\{encodeURIComponent\(dockSessionId\)\}\/navigate/);
+
+  const jobBrowser = await readFile(new URL("../../src/server/job-browser.ts", import.meta.url), "utf8");
+  assert.match(jobBrowser, /export async function navigateJobLivePage/);
+  assert.match(jobBrowser, /assertAllowedHttpUrl\(rawUrl, false\)/, "job 导航 URL 必须过 SSRF 防线");
+  assert.match(jobBrowser, /await goto\(page, url, 1_500\)/, "手动导航共享采集的风控节奏");
+
+  const browserUseRoute = await readFile(new URL("../../src/server/routes/browser-use.ts", import.meta.url), "utf8");
+  assert.match(browserUseRoute, /handleBrowserNavigate/);
+  assert.match(browserUseRoute, /await openBrowser\(rawSessionId, url, false\)/, "复用 browser_open 同路径：会话不存在则创建，URL 过防线并计审计");
 });
 test("消息流有回到底部按钮与未读累计", async () => {
   const source = await readClientSource();
@@ -134,6 +167,29 @@ test("消息流有回到底部按钮与未读累计", async () => {
   assert.match(source, /markNewMessage\(\)/);
   assert.match(source, /条新消息/);
   assert.match(source, /prefers-reduced-motion: reduce/);
+});
+
+test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 retrieve_docs", async () => {
+  const html = await readClientIndexHtml();
+  const chip = await readClientFiles(["views/chat/knowledge-chip.ts"]);
+  const turn = await readClientFiles(["stream/turn.ts"]);
+  // chip 常驻 DOM 但默认隐藏；可见性与激活态都由插件状态决定
+  assert.match(html, /id="cm-knowledge" class="cm-chip hidden"/);
+  assert.match(html, /aria-pressed="false"/);
+  assert.match(chip, /data\?\.enabled\?\.rag === true/, "RAG 插件未启用时 chip 不得出现");
+  assert.match(chip, /state\.knowledgeEnabled = !state\.knowledgeEnabled/);
+  assert.match(chip, /saveLocal\(\)/, "开关是持久偏好");
+  // 关闭时必须显式传 false：服务端对缺省字段视为开启（兼容外部评测调用方）
+  assert.match(turn, /\(state\.knowledgeEnabled \? \{\} : \{ useKnowledge: false \}\)/);
+  // 服务端链路：body → configurable.use_knowledge → 工具门控
+  const chat = await readFile(new URL("../../src/server/routes/chat.ts", import.meta.url), "utf8");
+  assert.match(chat, /const useKnowledge = body\.useKnowledge !== false/);
+  assert.match(chat, /useKnowledge,/);
+  const stream = await readFile(new URL("../../src/server/stream.ts", import.meta.url), "utf8");
+  assert.match(stream, /options\.useKnowledge === false \? \{ use_knowledge: false \} : \{\}/);
+  const toolsRag = await readFile(new URL("../../src/tools-rag.ts", import.meta.url), "utf8");
+  assert.match(toolsRag, /config\?\.configurable\?\.use_knowledge === false/);
+  assert.match(toolsRag, /不要调用本工具重试/, "回执必须劝阻模型重试");
 });
 
 test("没有项目时首屏和新建对话直接进入 Agent 选择页", async () => {

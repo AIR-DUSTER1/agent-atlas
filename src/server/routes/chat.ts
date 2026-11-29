@@ -330,7 +330,7 @@ export async function handleChat(
   res: import("node:http").ServerResponse,
   req: import("node:http").IncomingMessage,
   sessionId: string,
-  body: { message?: unknown; files?: unknown; headless?: unknown; continuous?: unknown }
+  body: { message?: unknown; files?: unknown; headless?: unknown; continuous?: unknown; useKnowledge?: unknown }
 ): Promise<void> {
   const identity = requireUserIdentity(req, res);
   if (!identity) return;
@@ -373,7 +373,7 @@ async function handleChatInner(
   req: import("node:http").IncomingMessage,
   session: Session,
   message: string,
-  body: { message?: unknown; files?: unknown; headless?: unknown; continuous?: unknown }
+  body: { message?: unknown; files?: unknown; headless?: unknown; continuous?: unknown; useKnowledge?: unknown }
 ): Promise<void> {
   // 附件：前端只传引用（项目/远程文件路径 或 上传 id），内容由服务端读取并校验。
   // 图片附件仅在启用中的模型为「多模态」时可用（否则 400 提示）。
@@ -434,6 +434,9 @@ async function handleChatInner(
   // 连续工作模式：请求级开关（默认 false）。反思不通过就持续回炉执行，
   // 直到任务完成 / 空转熔断 / 请求异常 / 用户中止；标记进图状态，审批 resume 不用重传。
   const continuous = body.continuous === true;
+  // 知识库开关（composer 知识库按钮按轮携带）：缺省视为开启（兼容不携带该字段的
+  // 旧客户端 / 外部评测），显式 false 时经 configurable 门控 retrieve_docs。
+  const useKnowledge = body.useKnowledge !== false;
   const { HumanMessage } = await import("@langchain/core/messages");
   // T2-4：journal 回放来的会话首条真图消息 —— 前置注入历史上文摘录（一次性）
   const preNote = buildPrehistoryNote(session);
@@ -458,6 +461,7 @@ async function handleChatInner(
       personalizationContext,
       headless,
       continuous,
+      useKnowledge,
     })
   , (events) => completeTurnRecord(session, events), message);
 }
