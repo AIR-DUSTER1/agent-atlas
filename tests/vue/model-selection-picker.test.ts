@@ -52,7 +52,20 @@ describe("模型多选弹窗", () => {
     await flushPromises();
 
     expect(document.querySelector(".model-picker-group.is-missing")?.textContent).toContain("不在供应商列表中");
-    expect(document.querySelector(".model-picker-group:not(.is-missing)")?.textContent).toContain("供应商返回的模型");
+    // 「供应商返回的模型」不再做可视标题（贴首项上方会被当成一条模型，用户实际反馈）；
+    // 分组语义只保留在 aria-label 上，屏幕阅读器仍能听出分组。
+    const returnedGroup = document.querySelector<HTMLElement>(".model-picker-group:not(.is-missing)");
+    expect(returnedGroup?.getAttribute("aria-label")).toBe("供应商返回的模型");
+    expect(returnedGroup?.querySelector(".model-picker-group-title")).toBeNull();
+    expect(returnedGroup?.textContent).not.toContain("供应商返回的模型");
+    // 每个模型行结构一致：checkbox + 名称 + 元信息（防止个别行被渲染成另一种形态）
+    const rows = [...document.querySelectorAll<HTMLElement>(".model-picker-row")];
+    expect(rows.length).toBe(4);
+    for (const item of rows) {
+      expect(item.querySelector('input[type="checkbox"]')).not.toBeNull();
+      expect(item.querySelector(".model-picker-name")?.textContent?.trim()).toBeTruthy();
+      expect(item.querySelector(".model-picker-meta")).not.toBeNull();
+    }
     expect(checkbox("glm-5-turbo").checked).toBe(true);
     expect(checkbox("glm-legacy").checked).toBe(true);
     expect(checkbox("glm-5.3").checked).toBe(false);

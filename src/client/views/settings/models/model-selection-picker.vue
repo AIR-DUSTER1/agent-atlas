@@ -269,8 +269,10 @@ function applySelection(): void {
               </div>
             </section>
 
+            <!-- 「供应商返回的模型」不做可视标题：列表里绝大多数行都来自网关，
+                 标题贴在首项上方会被当成一条模型（用户实际反馈）。分组语义保留在
+                 aria-label 上，屏幕阅读器仍能听出这是网关返回的那一组。 -->
             <section v-if="visibleReturned.length" class="model-picker-group" role="group" aria-label="供应商返回的模型">
-              <div class="model-picker-group-title" aria-hidden="true">供应商返回的模型</div>
               <div v-for="model in visibleReturned" :key="model.id" class="model-picker-row" :data-model-id="model.id" @click="toggleModel(model.id)">
                 <Checkbox
                   :checked="selectedSet.has(model.id)"
