@@ -286,6 +286,11 @@ export interface AppState {
   continuousTurns: Record<string, boolean>;
   /** Goal 徽标模式（composer 草稿态，不持久化）：正文只放任务文本，发送层据此决定 continuous。 */
   goalDraft: boolean;
+  /**
+   * 知识库检索开关（composer 知识库按钮，本地持久化）：默认关闭——用户点击激活后
+   * 随每轮 chat 携带 useKnowledge；RAG 插件未启用时按钮整个隐藏，开关无意义。
+   */
+  knowledgeEnabled: boolean;
   /** 记忆 / 统计等懒加载分区的缓存（目前主要给插件卡片判定） */
   memories?: MemoryEntry[];
 }

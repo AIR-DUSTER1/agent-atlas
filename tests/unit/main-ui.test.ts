@@ -169,6 +169,29 @@ test("消息流有回到底部按钮与未读累计", async () => {
   assert.match(source, /prefers-reduced-motion: reduce/);
 });
 
+test("知识库开关：RAG 插件启用才显示 chip，关闭时随轮门控 retrieve_docs", async () => {
+  const html = await readClientIndexHtml();
+  const chip = await readClientFiles(["views/chat/knowledge-chip.ts"]);
+  const turn = await readClientFiles(["stream/turn.ts"]);
+  // chip 常驻 DOM 但默认隐藏；可见性与激活态都由插件状态决定
+  assert.match(html, /id="cm-knowledge" class="cm-chip hidden"/);
+  assert.match(html, /aria-pressed="false"/);
+  assert.match(chip, /data\?\.enabled\?\.rag === true/, "RAG 插件未启用时 chip 不得出现");
+  assert.match(chip, /state\.knowledgeEnabled = !state\.knowledgeEnabled/);
+  assert.match(chip, /saveLocal\(\)/, "开关是持久偏好");
+  // 关闭时必须显式传 false：服务端对缺省字段视为开启（兼容外部评测调用方）
+  assert.match(turn, /\(state\.knowledgeEnabled \? \{\} : \{ useKnowledge: false \}\)/);
+  // 服务端链路：body → configurable.use_knowledge → 工具门控
+  const chat = await readFile(new URL("../../src/server/routes/chat.ts", import.meta.url), "utf8");
+  assert.match(chat, /const useKnowledge = body\.useKnowledge !== false/);
+  assert.match(chat, /useKnowledge,/);
+  const stream = await readFile(new URL("../../src/server/stream.ts", import.meta.url), "utf8");
+  assert.match(stream, /options\.useKnowledge === false \? \{ use_knowledge: false \} : \{\}/);
+  const toolsRag = await readFile(new URL("../../src/tools-rag.ts", import.meta.url), "utf8");
+  assert.match(toolsRag, /config\?\.configurable\?\.use_knowledge === false/);
+  assert.match(toolsRag, /不要调用本工具重试/, "回执必须劝阻模型重试");
+});
+
 test("没有项目时首屏和新建对话直接进入 Agent 选择页", async () => {
   const main = await readClientFiles(["main.ts"]);
   // M4 4.5：欢迎态文案由 stores/topbar.ts 派生，welcome-head-vue.vue 渲染

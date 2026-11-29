@@ -102,6 +102,9 @@ interface NormalizeOptions {
   headless?: boolean;
   /** 连续工作模式：反思不通过就持续回炉，直到任务完成/空转熔断/请求异常/用户中止。 */
   continuous?: boolean;
+  /** 知识库开关：composer 知识库按钮按轮携带；false 时经 configurable 传给
+   *  retrieve_docs 门控（工具集按图构建，逐轮换工具集成本高，用回执门控）。 */
+  useKnowledge?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -441,6 +444,7 @@ export async function* runGraphEvents(
       ...(options.personalizationContext ? { personalization_context: options.personalizationContext } : {}),
       ...(options.headless ? { headless: true } : {}),
       ...(options.continuous ? { continuous: true } : {}),
+      ...(options.useKnowledge === false ? { use_knowledge: false } : {}),
     },
     signal: options.signal,
     ...(trace.callbacks.length ? { callbacks: trace.callbacks } : {}),

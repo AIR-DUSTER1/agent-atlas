@@ -215,6 +215,10 @@ async function init(): Promise<void> {
     e.stopPropagation();
     toggleCmMenu("cm-perm", "cm-perm-menu", renderPermMenu);
   });
+  // 知识库开关：仅 RAG 插件启用时显示（chip 模块内部拉插件状态并渲染）
+  void import("./views/chat/knowledge-chip.js")
+    .then((m) => { m.initKnowledgeChip(); m.renderKnowledgeChip(); })
+    .catch(() => {});
 
   // 独立设置页：左下入口 / 返回 / 分区导航
   on("settings-btn", "click", () => openSettings("models"));
