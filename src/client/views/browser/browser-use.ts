@@ -75,6 +75,7 @@ function publish(partial: Partial<BrowserDockSnapshot> & { visible: boolean }): 
     meta: "会话隔离 · 空闲 10 分钟自动关闭",
     screenshotSrc: "",
     interactive: false,
+    emptyAction: false,
     emptyVisible: true,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -418,7 +419,23 @@ async function navigateDock(rawUrl: string): Promise<void> {
     });
     return;
   }
-  if (!dockSessionId) return;
+  // 侧边栏还没打开浏览器时，地址栏直接输入网址也能拉起会话（ensure 不存在才新建）。
+  if (!dockSessionId) {
+    const owner = normalizeChatSessionId(state.currentId);
+    const chat = owner ? state.sessions.find((item) => item.id === owner) : undefined;
+    const threadId = chat?.threadId;
+    if (!owner || !threadId) {
+      toast("请先新建对话，再打开浏览器");
+      return;
+    }
+    await api(`/api/browser/sessions/${encodeURIComponent(threadId)}/ensure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    openBrowserDock(threadId, owner);
+    return;
+  }
   await api(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}/navigate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -458,7 +475,7 @@ async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
 }
 
 /**
- * 侧栏「打开浏览器」：不经过 Agent，直接为当前会话打开 Browser Use 画面。
+ * 右上角浏览器侧边栏的「打开浏览器」：不经过 Agent，直接为当前会话打开 Browser Use 画面。
  * - 已有绑定：只恢复画面，绝不把用户正在看的页面导航走；
  * - 服务端 ensure：会话存在只刷新画面，不存在才建并打开默认首页；
  * - 地址栏之后可继续手动跳转（仍走 SSRF 防线）。
@@ -493,13 +510,58 @@ async function openManualBrowser(): Promise<void> {
   openBrowserDock(threadId, owner);
 }
 
+/**
+ * 右上角按钮点开侧边栏但还没有浏览器时显示的「选择打开浏览器」空态。
+ * 这不是错误页：画面区说明可以手动打开或等 Agent 接管，并给一个打开按钮。
+ */
+function showBrowserChooser(): void {
+  dockGeneration += 1;
+  jobMode = false;
+  jobBoundSession = null;
+  dockSessionId = null;
+  dockOwnerSessionId = normalizeChatSessionId(state.currentId);
+  lastUpdatedAt = 0;
+  stopPolling();
+  publish({
+    visible: true,
+    title: "浏览器",
+    url: "about:blank",
+    stateText: "未打开",
+    stateTone: "",
+    meta: "侧边栏 · 可手动操作，也可由 Agent 接管",
+    screenshotSrc: "",
+    interactive: false,
+    emptyVisible: true,
+    emptyTitle: "打开一个浏览器",
+    emptyDetail: "在右侧画面里手动访问网页、登录，或等 Agent 调用 Browser Use",
+    emptyAction: true,
+  });
+  $("main")?.classList.add("browser-open");
+}
+
+/** 右上角「浏览器侧边栏」：已展开则收起，否则恢复当前会话画面或显示打开选择。 */
+function toggleBrowserSidebar(): void {
+  if (lastSnapshot?.visible) {
+    hideDockShell();
+    return;
+  }
+  const owner = normalizeChatSessionId(state.currentId);
+  const bound = owner ? browserDockByChat.get(owner) : undefined;
+  if (owner && bound) {
+    openBrowserDock(bound, owner);
+    return;
+  }
+  showBrowserChooser();
+}
+
 export function bindBrowserDock(): void {
   window.__agentatlasBrowserDockCommands = {
     close: closeDockSession,
     navigate: (url: string) => { void navigateDock(url).catch(() => {}); },
     operate: operateDock,
+    open: () => { void openManualBrowser(); },
   };
-  $("manual-browser-btn")?.addEventListener("click", () => { void openManualBrowser(); });
+  $("browser-sidebar-btn")?.addEventListener("click", () => toggleBrowserSidebar());
   // 面板挂载一次（幂等）：启动即挂上空态，首次 openBrowserDock 直接可见。
   void import("./browser-dock-vue.js")
     .then((m) => m.mountBrowserDockVue())

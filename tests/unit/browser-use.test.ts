@@ -159,11 +159,13 @@ test("右侧 Browser Use 面板、样式与工具卡增强已接线", async () =
   assert.match(dockVue, /id="browser-dock-close"[^>]*aria-label="关闭 Browser Use 浏览器"/);
   assert.match(dockVue, /id="browser-dock-state"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(main, /renderBrowserInToolCard/);
-  // 侧栏手动打开浏览器：不依赖 Agent 调用工具，也能自己打开画面并操作。
-  assert.match(html, /id="manual-browser-btn"/);
-  assert.match(view, /openManualBrowser/);
-  assert.match(view, /manual-browser-btn/);
-  assert.match(view, /MANUAL_BROWSER_HOME/);
+  // 右上角浏览器侧边栏：打开后未开浏览器时显示「打开浏览器」选择，而不是在左上角放按钮。
+  assert.match(html, /id="browser-sidebar-btn"[^>]*aria-label="打开浏览器侧边栏"/);
+  assert.doesNotMatch(html, /manual-browser-btn/);
+  assert.match(view, /toggleBrowserSidebar/);
+  assert.match(view, /showBrowserChooser/);
+  assert.match(view, /emptyAction/);
+  assert.match(dockVue, /id="browser-dock-open"/);
   // 手动打开走 ensure：已存在的会话只刷新画面，不重复导航；也避免先探测 404。
   assert.match(view, /\/ensure/);
   assert.match(serverIndex, /jsonBody\(browserEnsureBodySchema\)/);

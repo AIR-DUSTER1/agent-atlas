@@ -53,6 +53,11 @@ function close(): void {
   window.__agentatlasBrowserDockCommands?.close?.();
 }
 
+/** 侧边栏未打开浏览器时，空态里的「打开浏览器」。 */
+function openBrowser(): void {
+  window.__agentatlasBrowserDockCommands?.open?.();
+}
+
 // ---------------------------------------------------------------------------
 // 用户手动操作：画面点击/滚动/输入都走共享组合式函数（与求职登录窗口同一套
 // 坐标换算与节流）。interactive 由快照声明：Browser Use 会话与求职登录/采集
@@ -203,6 +208,7 @@ onUnmounted(() => {
         <i class="ui-icon" data-icon="Globe" aria-hidden="true"></i>
         <strong>{{ snapshot?.emptyTitle ?? '等待 Agent 打开网页' }}</strong>
         <span>{{ snapshot?.emptyDetail ?? '浏览器画面会在这里实时更新' }}</span>
+        <Button v-if="snapshot?.emptyAction" id="browser-dock-open" size="small" type="primary" @click="openBrowser">打开浏览器</Button>
       </div>
     </div>
     <footer class="browser-dock-foot">

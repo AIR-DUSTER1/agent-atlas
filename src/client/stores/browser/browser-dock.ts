@@ -32,6 +32,8 @@ export interface BrowserDockSnapshot {
   screenshotSrc: string;
   /** 是否允许用户手动操作（Browser Use 会话与求职登录/采集画面都支持）。 */
   interactive?: boolean;
+  /** 空态是否显示「打开浏览器」按钮（右上角侧边栏的未打开状态）。 */
+  emptyAction?: boolean;
   emptyVisible: boolean;
   emptyTitle: string;
   emptyDetail: string;
@@ -52,6 +54,8 @@ export interface BrowserDockCommands {
   navigate?: (url: string) => void;
   /** 用户手动操作浏览器；返回 false 表示当前画面不可操作（job 源 / 会话已关闭）。 */
   operate?: (input: BrowserDockUserInput) => Promise<boolean>;
+  /** 侧边栏未打开状态下的「打开浏览器」按钮。 */
+  open?: () => void;
 }
 
 declare global {

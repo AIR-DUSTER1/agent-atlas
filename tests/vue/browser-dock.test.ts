@@ -210,4 +210,21 @@ describe("Browser Use 画面", () => {
     await mountAndSettle();
     expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
   });
+
+  it("空态声明 emptyAction 时显示「打开浏览器」并只发 open 命令", async () => {
+    const open = vi.fn();
+    window.__agentatlasBrowserDockCommands = { open };
+    window.__agentatlasBrowserDock = snapshot({
+      interactive: false,
+      emptyVisible: true,
+      emptyAction: true,
+      emptyTitle: "打开一个浏览器",
+      emptyDetail: "在右侧画面里手动访问网页、登录",
+    });
+    await mountAndSettle();
+    const button = document.getElementById("browser-dock-open");
+    expect(button).toBeTruthy();
+    button!.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
 });
