@@ -66,7 +66,12 @@ export function scheduleThinkingRender(part: ThinkingPart): void {
 }
 
 /** 供应商原生思考增量：同一节点的连续分片合并；新一轮思考另起折叠块。 */
-export function appendReasoning(ablock: AssistantBlock, ev: { text?: string; node?: string }, visible = true): void {
+export function appendReasoning(
+  ablock: AssistantBlock,
+  ev: { text?: string; node?: string },
+  visible = true,
+  sid: string | null = state.currentId,
+): void {
   const text = String(ev.text || "");
   if (!text) return;
   const node = ev.node || "agent";
@@ -82,7 +87,7 @@ export function appendReasoning(ablock: AssistantBlock, ev: { text?: string; nod
   if (!last || last.p !== "thinking" || last.node !== node || !last.streaming) {
     const part: ThinkingPart = { p: "thinking", node, text: "", streaming: true, nodeSeen };
     ablock.parts.push(part);
-    mountPart(ablock, part);
+    mountPart(ablock, part, sid);
     last = part;
   }
   last.text += text;
@@ -127,13 +132,14 @@ export function updateModelRetryPart(part: ModelRetryPart): void {
 export function upsertModelRetry(
   ablock: AssistantBlock,
   ev: Extract<AgentEvent, { type: "model_retry" }>,
-  visible = true
+  visible = true,
+  sid: string | null = state.currentId,
 ): void {
   let part = [...ablock.parts].reverse().find((item): item is ModelRetryPart => item.p === "model_retry");
   if (!part) {
     part = { p: "model_retry", records: [] };
     ablock.parts.push(part);
-    mountPart(ablock, part);
+    mountPart(ablock, part, sid);
   }
   part.records.push({ ...ev });
   updateModelRetryPart(part);
@@ -297,7 +303,7 @@ export function groupToolCallsIfNeeded(
   return details;
 }
 
-export function updateToolCard(part: ToolPart): void {
+export function updateToolCard(part: ToolPart, sid: string | null = state.currentId): void {
   const refs = partEls.get(part);
   if (!refs) return;
   const card = refs.el;
@@ -346,7 +352,7 @@ export function updateToolCard(part: ToolPart): void {
       resultPre.className = "result-pre" + (retryTone ? " warn" : part.result.isError ? " err" : "");
     }
     // 知识库 / 房产等业务增强由 main.ts 注册，render/* 不反向依赖 views/*
-    renderToolEnhancers(part, card);
+    renderToolEnhancers(part, card, sid);
   }
   // 委派卡在参数阶段就显示目标与授权边界，结果到达后原地替换为执行摘要。
   if (part.name === "delegate_agent") renderDelegateInToolCard(part, card);
@@ -484,7 +490,13 @@ export { clarificationAnswerLines } from "./clarify-card.js";
 /* ---------------------------------------------------------------------------
  * 单个 part 的挂载（按 p 分派）
  * ------------------------------------------------------------------------- */
-export function mountPart(block: AssistantBlock, part: AssistantPart): void {
+export function mountPart(
+  block: AssistantBlock,
+  part: AssistantPart,
+  sid: string | null = state.currentId,
+): void {
+  // 后台会话只更新数据，不触摸当前会话的 DOM；切回去时 renderAll 从数据重建。
+  if (sid && sid !== state.currentId) return;
   const body = blockBodies.get(block);
   if (!body) return;
   unmountTyping(block);
@@ -603,7 +615,7 @@ export function mountPart(block: AssistantBlock, part: AssistantPart): void {
     }
     mountToolCard(block, card);
     partEls.set(part, { el: card });
-    updateToolCard(part);
+    updateToolCard(part, sid);
     return;
   }
 

@@ -10,7 +10,7 @@
  * 渲染数据经 window 快照通道推给 Vue（bundle 与 1:1 副本是两个模块实例，
  * 各有独立 pinia；e2e 从 1:1 副本驱动时只有 window 两边都可见）。
  */
-import { api } from "../../core/api.js";
+import { ApiError, api } from "../../core/api.js";
 import { $ } from "../../core/dom.js";
 import { state } from "../../core/state.js";
 import type { BrowserDockSnapshot } from "../../stores/browser/browser-dock.js";
@@ -18,10 +18,24 @@ import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
 const POLL_INTERVAL_MS = 1_200;
 
+/**
+ * 聊天会话 UUID → 该会话的 Browser Use threadId。
+ * 画面只展示当前聊天会话的绑定，后台会话的浏览器继续在服务端运行，
+ * 但不允许因为另一个会话的工具事件突然抢占当前画面。
+ */
+const browserDockByChat = new Map<string, string>();
+/** 发起过求职采集/登录的聊天会话；job 源同一时间只有一个服务端 live。 */
+const jobDockByChat = new Set<string>();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+/** 当前可见画面的 Browser Use threadId；null 表示没有可见浏览器。 */
 let dockSessionId: string | null = null;
+/** 当前可见画面所属的聊天会话 UUID，用于跨会话防御。 */
+let dockOwnerSessionId: string | null = null;
 let lastUpdatedAt = 0;
-let pollInFlight = false;
+/** 每次切换可见浏览器目标都递增；旧请求回来时不得覆盖新会话。 */
+let dockGeneration = 0;
+/** 按目标 key 防重入，不同会话/不同来源的轮询可以并行。 */
+const inFlightPolls = new Set<string>();
 /** 上一次发布的快照：同会话的字段增量合并，字段未变就不推送。 */
 let lastSnapshot: BrowserDockSnapshot | null = null;
 
@@ -48,6 +62,7 @@ let lastJobFrameId = -1;
 
 function publish(partial: Partial<BrowserDockSnapshot> & { visible: boolean }): void {
   const base: BrowserDockSnapshot = {
+    ownerSessionId: dockOwnerSessionId ?? "",
     sessionId: dockSessionId ?? "",
     visible: partial.visible,
     title: "等待网页",
@@ -60,8 +75,18 @@ function publish(partial: Partial<BrowserDockSnapshot> & { visible: boolean }): 
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
   };
-  const carried = lastSnapshot && lastSnapshot.sessionId === (dockSessionId ?? "") ? lastSnapshot : null;
-  const next: BrowserDockSnapshot = { ...base, ...(carried ?? {}), ...partial, sessionId: dockSessionId ?? "" };
+  const carried = lastSnapshot
+    && lastSnapshot.sessionId === (dockSessionId ?? "")
+    && lastSnapshot.ownerSessionId === (dockOwnerSessionId ?? "")
+    ? lastSnapshot
+    : null;
+  const next: BrowserDockSnapshot = {
+    ...base,
+    ...(carried ?? {}),
+    ...partial,
+    ownerSessionId: dockOwnerSessionId ?? "",
+    sessionId: dockSessionId ?? "",
+  };
   const changed = JSON.stringify(next) !== JSON.stringify(lastSnapshot);
   lastSnapshot = next;
   if (!changed) return;
@@ -78,8 +103,14 @@ function showDockShell(): void {
 }
 
 function hideDockShell(): void {
+  dockGeneration += 1;
   $("main")?.classList.remove("browser-open");
   stopPolling();
+  jobMode = false;
+  jobBoundSession = null;
+  dockSessionId = null;
+  dockOwnerSessionId = null;
+  lastUpdatedAt = 0;
   publish({ visible: false, stateText: "未连接", stateTone: "" });
 }
 
@@ -147,23 +178,46 @@ function applyJobView(view: JobLiveView): void {
 }
 
 async function refreshJobView(): Promise<void> {
-  if (pollInFlight) return;
-  pollInFlight = true;
+  const owner = jobBoundSession;
+  const generation = dockGeneration;
+  if (!jobMode || !owner || !sameSession(state.currentId, owner)) { hideDockShell(); return; }
+  const key = `job:${owner}:${generation}`;
+  if (inFlightPolls.has(key)) return;
+  inFlightPolls.add(key);
   try {
     const data = await api<{ view: JobLiveView | null }>("/api/job/browser/view");
+    // 请求飞行期间用户可能已切到别的会话并打开了另一份画面；旧响应必须丢弃。
+    if (generation !== dockGeneration || !jobMode || jobBoundSession !== owner
+      || !sameSession(state.currentId, owner)) return;
     if (!data.view) {
       // 连续两轮无活动才收起：采集两个阶段之间（预检 → 正式采集）短暂空窗不闪退。
-      if (++jobIdlePolls >= 2) { jobMode = false; hideDockShell(); }
+      if (++jobIdlePolls >= 2) {
+        jobDockByChat.delete(owner);
+        hideDockShell();
+      }
       return;
     }
     jobIdlePolls = 0;
     showDockShell();
     applyJobView(data.view);
   } catch {
-    if (++jobIdlePolls >= 3) { jobMode = false; hideDockShell(); }
+    if (generation !== dockGeneration || !jobMode) return;
+    if (++jobIdlePolls >= 3) {
+      jobDockByChat.delete(owner);
+      hideDockShell();
+    }
   } finally {
-    pollInFlight = false;
+    inFlightPolls.delete(key);
   }
+}
+
+/** 统一把会话 UUID / threadId 归一为聊天会话 UUID；未知值保底原样返回。 */
+function normalizeChatSessionId(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string" || !raw) return null;
+  const byId = state.sessions.find((item) => item.id === raw);
+  if (byId) return byId.id;
+  const byThread = state.sessions.find((item) => item.threadId === raw);
+  return byThread?.id ?? raw;
 }
 
 /**
@@ -184,15 +238,24 @@ function sameSession(sessionId: string | null | undefined, key: string | null | 
 
 async function refreshBrowserDock(): Promise<void> {
   if (jobMode) return refreshJobView();
-  if (!dockSessionId || pollInFlight) return;
-  if (!sameSession(state.currentId, dockSessionId)) { hideDockShell(); return; }
-  pollInFlight = true;
+  const owner = dockOwnerSessionId;
+  const sessionId = dockSessionId;
+  const generation = dockGeneration;
+  if (!owner || !sessionId || !sameSession(state.currentId, owner)) { hideDockShell(); return; }
+  const key = `browser:${owner}:${sessionId}:${generation}`;
+  if (inFlightPolls.has(key)) return;
+  inFlightPolls.add(key);
   try {
-    const page = await api<BrowserPageState>(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}`);
-    if (!sameSession(state.currentId, dockSessionId)) { hideDockShell(); return; }
+    const page = await api<BrowserPageState>(`/api/browser/sessions/${encodeURIComponent(sessionId)}`);
+    if (generation !== dockGeneration || dockOwnerSessionId !== owner || dockSessionId !== sessionId
+      || !sameSession(state.currentId, owner)) return;
     showDockShell();
     applyPageState(page);
   } catch (err) {
+    if (generation !== dockGeneration || dockOwnerSessionId !== owner || dockSessionId !== sessionId) return;
+    // 404 表示服务端浏览器已关闭/过期：清掉绑定，避免历史工具卡反复尝试；
+    // 网络短暂失败只收起当前画面，保留绑定供下一次切回恢复。
+    if (err instanceof ApiError && err.status === 404) browserDockByChat.delete(owner);
     publish({
       visible: true,
       stateText: "已关闭",
@@ -200,21 +263,26 @@ async function refreshBrowserDock(): Promise<void> {
       meta: err instanceof Error ? err.message : String(err),
       screenshotSrc: "",
     });
-    // 历史消息回放会再次渲染旧工具卡；对应浏览器若已不在服务端，面板应自动收起，
-    // 不能因为一条旧记录长期占住右侧空间。
     hideDockShell();
   } finally {
-    pollInFlight = false;
+    inFlightPolls.delete(key);
   }
 }
 
-/** 工具调用了 Browser Use：绑定当前会话并打开右侧画面。 */
-export function openBrowserDock(sessionId: string): void {
+/** 工具调用了 Browser Use：绑定发起会话；只有当前会话才渲染画面。 */
+export function openBrowserDock(sessionId: string, ownerSessionId: string | null = state.currentId): void {
   // 必须先判类型再跑正则：String(undefined) === "undefined" 恰好全是小写字母，
   // 正则放行后 dockSessionId 变成 undefined，后续轮询/导航会拼出
   // /api/browser/sessions/undefined/...（实测出现的真实坏请求）。
   if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
+  const owner = normalizeChatSessionId(ownerSessionId);
+  if (!owner) return;
+  browserDockByChat.set(owner, sessionId);
+  if (!sameSession(state.currentId, owner)) return;
+  dockGeneration += 1;
   jobMode = false; // Browser Use 会话优先：采集画面让位，不能两个源打架
+  jobBoundSession = null;
+  dockOwnerSessionId = owner;
   dockSessionId = sessionId;
   lastUpdatedAt = 0;
   publish({
@@ -228,28 +296,37 @@ export function openBrowserDock(sessionId: string): void {
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
   });
-  if (!sameSession(state.currentId, sessionId)) { hideDockShell(); return; }
   $("main")?.classList.add("browser-open");
   void refreshBrowserDock();
   startPolling();
 }
 
 /**
- * 求职采集 / 平台登录有活动：打开或保活 job 源画面。
+ * 求职采集 / 平台登录有活动：把画面绑定到发起会话；后台会话只记录绑定，不抢占当前画面。
  * 调用方：chat 流的 job_progress 事件、设置页登录按钮。
- * 已在看 Browser Use 时不抢占（那个会话结束时画面自然空出来）。
  */
-export function notifyJobLiveProgress(): void {
+export function notifyJobLiveProgress(ownerSessionId: string | null = state.currentId): void {
+  const owner = normalizeChatSessionId(ownerSessionId);
+  if (!owner) return;
+  jobDockByChat.add(owner);
+  if (!sameSession(state.currentId, owner)) return;
   if (dockSessionId) return;
-  if (jobMode) { jobIdlePolls = 0; return; }
-  openJobBrowserDock();
+  if (jobMode && sameSession(jobBoundSession, owner)) { jobIdlePolls = 0; return; }
+  openJobBrowserDock(owner);
 }
 
-/** 打开 job 源画面并开始轮询；绑定发起时的会话（切走即收起）。 */
-export function openJobBrowserDock(): void {
+/** 打开 job 源画面并开始轮询；只允许显示绑定到当前聊天会话的画面。 */
+export function openJobBrowserDock(ownerSessionId: string | null = state.currentId): void {
+  const owner = normalizeChatSessionId(ownerSessionId);
+  if (!owner) return;
+  jobDockByChat.add(owner);
+  if (!sameSession(state.currentId, owner)) return;
+  dockGeneration += 1;
   jobMode = true;
   jobIdlePolls = 0;
-  jobBoundSession = state.currentId;
+  jobBoundSession = owner;
+  dockOwnerSessionId = owner;
+  dockSessionId = null;
   lastJobFrameId = -1; // 重开强制拉一帧新画面（期间可能已错过多次变化）
   publish({
     visible: true,
@@ -268,7 +345,7 @@ export function openJobBrowserDock(): void {
 }
 
 /** 在工具卡里补一条轻量状态，原始 JSON 仍按通用工具卡规则保留。 */
-export function renderBrowserInToolCard(part: ToolPart, card: HTMLElement): void {
+export function renderBrowserInToolCard(part: ToolPart, card: HTMLElement, ownerSessionId: string | null = state.currentId): void {
   if (!part.name?.startsWith("browser_") || !part.result) return;
   interface BrowserToolPayload {
     sessionId?: unknown;
@@ -280,14 +357,14 @@ export function renderBrowserInToolCard(part: ToolPart, card: HTMLElement): void
     ? data.browserUse.sessionId
     : typeof data.sessionId === "string" ? data.sessionId : "";
   if (!sessionId) return;
-  openBrowserDock(sessionId);
+  openBrowserDock(sessionId, ownerSessionId);
   const body = card.querySelector(".tool-body");
   if (!body || body.querySelector(".browser-use-card-note")) return;
   const note = document.createElement("button");
   note.type = "button";
   note.className = "browser-use-card-note";
   note.title = "重新打开右侧浏览器画面";
-  note.addEventListener("click", () => openBrowserDock(sessionId));
+  note.addEventListener("click", () => openBrowserDock(sessionId, ownerSessionId));
   const strong = document.createElement("strong");
   strong.textContent = "右侧 Browser Use 已打开";
   const detail = document.createElement("span");
@@ -301,9 +378,12 @@ export function renderBrowserInToolCard(part: ToolPart, card: HTMLElement): void
 /** 关闭命令入口：Vue 的关闭按钮只触发命令，服务端清理仍在这里。 */
 function closeDockSession(): void {
   const sessionId = dockSessionId;
+  const owner = dockOwnerSessionId;
   const wasJob = jobMode;
-  jobMode = false;
-  dockSessionId = null;
+  if (owner) {
+    browserDockByChat.delete(owner);
+    jobDockByChat.delete(owner);
+  }
   hideDockShell();
   // job 源没有服务端会话要清理：采集还在后台继续，画面只是观察窗口。
   if (wasJob || !sessionId) return;
@@ -349,16 +429,12 @@ export function bindBrowserDock(): void {
     .catch(() => {});
 
   document.addEventListener("agentatlas:session-selected", (event) => {
-    const sessionId = (event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId;
-    if (jobMode) {
-      // job 画面绑定发起采集的会话：切到别的会话就收起（回原会话且采集仍在跑时，
-      // 下一条 job_progress 或手动操作会再打开）。
-      if (sessionId !== jobBoundSession) { jobMode = false; hideDockShell(); }
-      return;
-    }
-    if (typeof sessionId !== "string" || !sameSession(sessionId, dockSessionId)) { hideDockShell(); return; }
-    showDockShell();
-    void refreshBrowserDock();
-    startPolling();
+    const rawSessionId = (event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId;
+    const sessionId = typeof rawSessionId === "string" ? normalizeChatSessionId(rawSessionId) : null;
+    if (!sessionId) { hideDockShell(); return; }
+    const browserSessionId = browserDockByChat.get(sessionId);
+    if (browserSessionId) { openBrowserDock(browserSessionId, sessionId); return; }
+    if (jobDockByChat.has(sessionId)) { openJobBrowserDock(sessionId); return; }
+    hideDockShell();
   });
 }

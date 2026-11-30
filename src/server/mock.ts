@@ -162,7 +162,7 @@ async function* interruptFlow(req: ApprovalPayload, signal?: AbortSignal): Async
 // ---------------------------------------------------------------------------
 // 场景识别
 // ---------------------------------------------------------------------------
-type Scenario = "email" | "weather" | "time" | "math" | "poem" | "memory" | "estate" | "batch-tools" | "same-tools" | "staggered-tools" | "rate-limited-tools" | "slow-thinking" | "estate-many" | "browser-open" | "chat";
+type Scenario = "email" | "weather" | "time" | "math" | "poem" | "memory" | "estate" | "batch-tools" | "same-tools" | "staggered-tools" | "rate-limited-tools" | "slow-thinking" | "estate-many" | "browser-open" | "job-login" | "chat";
 
 function detectScenario(message: string): Scenario {
   if (/邮件|email/i.test(message)) return "email";
@@ -180,6 +180,8 @@ function detectScenario(message: string): Scenario {
   if (/大量候选|房源上限/.test(message)) return "estate-many";
   // 右侧浏览器画面：产出带 browserUse 载荷的 browser_open 工具结果
   if (/打开浏览器|右侧浏览器/.test(message)) return "browser-open";
+  // 求职登录预检失败：验证登录指引会进入用户可见结论，而不是只留在思考过程。
+  if (/求职登录测试|招聘登录测试/.test(message)) return "job-login";
   // 创作类（写诗/作文/写文章）优先于天气：一句话里同时出现「查天气+写诗」时走多 Agent 协作
   if (/诗|词|文章|作文|写一[首篇封个]|润色/.test(message)) return "poem";
   // 房产关键词覆盖：找房/对比区位/户型图/贝壳
@@ -309,6 +311,33 @@ async function* mockScenario(input: MockInput): AsyncGenerator<AgentEvent> {
     // ---- Browser Use：产出带 browserUse 载荷的工具结果，右侧画面据此自动打开 ----
     // 演示模式不启动真实浏览器：工具结果是合成的，画面轮询由前端/e2e 拦截。
     // 存在理由：browser dock 的打开链路要由真实事件流驱动，才能替代旧 1:1 副本调用。
+    // ---- 求职登录预检失败：模型不应只会思考，前端要把设置入口写入结论 ----
+    case "job-login": {
+      yield { type: "node", name: "agent" };
+      yield* streamText("先检查招聘平台登录状态……", signal);
+      const id = MOCK_ID();
+      yield* streamToolCall(id, "job_collect", {
+        keywords: ["Agent"],
+        city: "青岛",
+        salaryMin: 8,
+        salaryMax: 15,
+        years: 2,
+      }, signal);
+      yield {
+        type: "tool_result",
+        id,
+        isError: true,
+        content: JSON.stringify({
+          ok: false,
+          summary: "BOSS直聘、智联招聘未登录",
+          needsLogin: ["boss", "zhilian"],
+          nextAction: "完成扫码后重新采集",
+        }),
+      };
+      yield { type: "node", name: "agent" };
+      return;
+    }
+
     case "browser-open": {
       yield { type: "node", name: "agent" };
       yield* streamText("我在右侧浏览器里打开一个页面给你看。", signal);

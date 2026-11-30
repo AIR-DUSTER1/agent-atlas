@@ -9,11 +9,13 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
 import BrowserDockVue from "../../src/client/views/browser/browser-dock-vue.vue";
 import type { BrowserDockSnapshot } from "../../src/client/stores/browser/browser-dock.js";
+import { state } from "../../src/client/core/state.js";
 
 let pinia: Pinia;
 
 function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnapshot {
   return {
+    ownerSessionId: "chat-1",
     sessionId: "sess-1",
     visible: true,
     title: "示例页面",
@@ -36,6 +38,7 @@ beforeEach(() => {
   window.__agentatlasBrowserDock = null;
   window.__agentatlasBrowserDockListeners = new Set();
   window.__agentatlasBrowserDockCommands = {};
+  state.currentId = "chat-1";
 });
 
 function mountPanel(): void {
@@ -64,6 +67,16 @@ describe("Browser Use 画面", () => {
     expect(document.getElementById("browser-dock-url")?.textContent).toBe("https://example.com/");
     expect(document.getElementById("browser-dock-state")?.textContent).toBe("实时连接");
     expect(document.getElementById("browser-dock-state")?.className).toContain("live");
+  });
+
+  it("快照 owner 与当前会话不一致时强制隐藏，切回 owner 后恢复", async () => {
+    window.__agentatlasBrowserDock = snapshot({ ownerSessionId: "chat-2" });
+    await mountAndSettle();
+    expect(document.getElementById("browser-dock")?.classList.contains("hidden")).toBe(true);
+
+    state.currentId = "chat-2";
+    await flushPromises();
+    expect(document.getElementById("browser-dock")?.classList.contains("hidden")).toBe(false);
   });
 
   it("快照推送后即时更新文案与截图地址", async () => {

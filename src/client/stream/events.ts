@@ -17,6 +17,7 @@ import { setWorkflowPlan } from "../views/chat/workflow-plan.js";
 import { mountBlock, remountAssistantParts, updateTurnCaption } from "../render/messages.js";
 import { refreshConclusionMedia, sanitizeEstateConclusionText } from "../render/conclusion-media.js";
 import { isClarifyNodeName } from "../modules/chat-flow.js";
+import { isLoginGuidanceText, loginGuidanceForTool } from "../modules/auth-guidance.js";
 import {
   appendReasoning, mountPart, renderTextPart, scheduleTextRender, setPendingApproval,
   updateThinkingPart, updateToolCard, upsertModelRetry,
@@ -40,7 +41,12 @@ function sealStreamingParts(ablock: AssistantBlock, kinds: Array<"text" | "think
     } else if (part.p === "thinking") updateThinkingPart(part);
   }
 }
-export function appendToken(ablock: AssistantBlock, text: string, visible = true): void {
+export function appendToken(
+  ablock: AssistantBlock,
+  text: string,
+  visible = true,
+  sid: string | null = state.currentId,
+): void {
   if (!text) return;
   const parts = ablock.parts;
   let last = parts[parts.length - 1];
@@ -49,7 +55,7 @@ export function appendToken(ablock: AssistantBlock, text: string, visible = true
     if (!text.trim()) return;
     const part: TextPart = { p: "text", text: "", streaming: true };
     parts.push(part);
-    mountPart(ablock, part);
+    mountPart(ablock, part, sid);
     last = part;
   }
   if (last.p === "text") {
@@ -60,7 +66,10 @@ export function appendToken(ablock: AssistantBlock, text: string, visible = true
 }
 
 export function upsertToolCall(
-  ablock: AssistantBlock, ev: { id: string; name?: string; argsFragment?: string }, visible = true
+  ablock: AssistantBlock,
+  ev: { id: string; name?: string; argsFragment?: string },
+  visible = true,
+  sid: string | null = state.currentId,
 ): void {
   sealStreamingParts(ablock);
 
@@ -70,13 +79,13 @@ export function upsertToolCall(
   if (!part) {
     const created: ToolPart = { p: "tool", id: ev.id, name: ev.name || "", argsText: "", result: null };
     ablock.parts.push(created);
-    mountPart(ablock, created);
+    mountPart(ablock, created, sid);
     return;
   }
   // 名字可能晚于首个分片到达；updateToolCard 会同步重算分类、图标和摘要。
   if (ev.name && !part.name) part.name = ev.name;
   part.argsText += ev.argsFragment || "";
-  updateToolCard(part);
+  updateToolCard(part, sid);
   if (visible) scrollBottom();
 }
 
@@ -92,7 +101,16 @@ export function fillToolResult(
   const part = ablock.parts.find((p): p is ToolPart => p.p === "tool" && p.id === ev.id) || fromAll;
   if (!part) return;
   part.result = { content: ev.content, isError: Boolean(ev.isError) };
-  updateToolCard(part);
+  updateToolCard(part, sid);
+  const loginGuidance = loginGuidanceForTool(part.name, ev.content);
+  const alreadyShown = ablock.parts.some((item) => item.p === "text" && isLoginGuidanceText(item.text));
+  if (loginGuidance && !alreadyShown) {
+    // 登录失败不是普通工具异常：固定写入当前助手块，切回会话后仍能从回放数据恢复。
+    sealStreamingParts(ablock);
+    const guidancePart: TextPart = { p: "text", text: loginGuidance, streaming: false };
+    ablock.parts.push(guidancePart);
+    mountPart(ablock, guidancePart, sid);
+  }
   if (visible) scrollBottom();
 }
 
@@ -107,7 +125,12 @@ function removeClarifyNodeChips(ablock: AssistantBlock): void {
   }
 }
 
-export function addNodeChip(ablock: AssistantBlock, name: string, visible = true): void {
+export function addNodeChip(
+  ablock: AssistantBlock,
+  name: string,
+  visible = true,
+  sid: string | null = state.currentId,
+): void {
   sealStreamingParts(ablock);
   if (isClarifyNodeName(name) && ablock.parts.some((part) => part.p === "clarification")) return;
   // 同一节点的思考卡已经承担了步骤标题，不再重复生成静态 chip。
@@ -122,7 +145,7 @@ export function addNodeChip(ablock: AssistantBlock, name: string, visible = true
   if (last && last.p === "node" && last.name === name) return; // 相邻去重
   const part: AssistantPart = { p: "node", name };
   ablock.parts.push(part);
-  mountPart(ablock, part);
+  mountPart(ablock, part, sid);
   if (visible) scrollBottom();
 }
 
@@ -134,12 +157,17 @@ export function addNodeChip(ablock: AssistantBlock, name: string, visible = true
  * 载荷里没有 callId，按工具名取「最近一张尚无结果的同名卡」：同一轮的同名同参调用
  * 会被签名去重，不会有多张并存，这个匹配是确定的。
  */
-function markAwaitingApproval(ablock: AssistantBlock, toolName: string, pending: boolean): ToolPart | null {
+function markAwaitingApproval(
+  ablock: AssistantBlock,
+  toolName: string,
+  pending: boolean,
+  sid: string | null = state.currentId,
+): ToolPart | null {
   for (let i = ablock.parts.length - 1; i >= 0; i -= 1) {
     const part = ablock.parts[i];
     if (part?.p !== "tool" || part.name !== toolName || part.result) continue;
     part.awaitingApproval = pending;
-    void import("../render/parts.js").then((m) => m.updateToolCard(part));
+    void import("../render/parts.js").then((m) => m.updateToolCard(part, sid));
     return part;
   }
   return null;
@@ -148,13 +176,13 @@ function markAwaitingApproval(ablock: AssistantBlock, toolName: string, pending:
 export function addInterrupt(ablock: AssistantBlock, payload: InterruptPayload, sid: string | null, visible = true): void {
   sealStreamingParts(ablock);
   const approvalTool = payload.type === "approval"
-    ? markAwaitingApproval(ablock, payload.toolName, true)
+    ? markAwaitingApproval(ablock, payload.toolName, true, sid)
     : null;
   if (payload.type === "clarification") {
     removeClarifyNodeChips(ablock);
     const part: AssistantPart = { p: "clarification", req: payload, status: "pending" };
     ablock.parts.push(part);
-    mountPart(ablock, part);
+    mountPart(ablock, part, sid);
   } else {
     const part: AssistantPart = { p: "approval", req: payload, status: "pending" };
     // 审批必须在对应工具卡之前展示；工具卡先由 tool_call 创建，不能把审批卡追加到它后面，
@@ -162,7 +190,7 @@ export function addInterrupt(ablock: AssistantBlock, payload: InterruptPayload, 
     const toolIndex = approvalTool ? ablock.parts.indexOf(approvalTool) : -1;
     if (toolIndex >= 0) ablock.parts.splice(toolIndex, 0, part);
     else ablock.parts.push(part);
-    mountPart(ablock, part);
+    mountPart(ablock, part, sid);
     if (approvalTool) {
       const toolEl = partEls.get(approvalTool)?.el;
       const approvalEl = partEls.get(part)?.el;
@@ -174,7 +202,7 @@ export function addInterrupt(ablock: AssistantBlock, payload: InterruptPayload, 
   // 当前助手块可能已被 Vue 的会话/用量刷新替换；实时流的 interrupt 到达时
   // 立即重挂载，不依赖用户切换会话再回来触发渲染。历史回放没有 stream，
   // 由最终 renderAll 统一挂载，避免逐条 interrupt 等待重挂载。
-  if (sid && state.streams[sid]) void remountAssistantParts(ablock);
+  if (sid && state.streams[sid]) void remountAssistantParts(ablock, sid);
   setPendingApproval(true, sid);
   if (visible) scrollBottom(true);
   // interrupt 之后这一轮就没有更多内容了：服务端会立刻补 done/end，但浏览器拿到
@@ -209,7 +237,7 @@ export function addErrorBlock(message: string, sid: string | null = state.curren
   const block = { t: "error" as const, text: message };
   transcript(sid).push(block);
   if (sid === state.currentId) {
-    mountBlock(block);
+    mountBlock(block, true, sid);
     scrollBottom(true);
   }
   saveLocal();
@@ -292,19 +320,18 @@ export function handleEvent(ev: AgentEvent, ablock: AssistantBlock, sid: string 
     }
   }
   switch (ev.type) {
-    case "token": sealStreamingParts(ablock, ["thinking"]); appendToken(ablock, ev.text, visible); break;
-    case "reasoning": sealStreamingParts(ablock, ["text"]); appendReasoning(ablock, ev, visible); break;
-    case "model_retry": upsertModelRetry(ablock, ev, visible); break;
+    case "token": sealStreamingParts(ablock, ["thinking"]); appendToken(ablock, ev.text, visible, sid); break;
+    case "reasoning": sealStreamingParts(ablock, ["text"]); appendReasoning(ablock, ev, visible, sid); break;
+    case "model_retry": upsertModelRetry(ablock, ev, visible, sid); break;
     case "job_progress":
-      // 求职采集进度：打开/保活右侧实时画面（事件本身不渲染消息卡 —— 画面与
-      // 状态文本都在 browser-dock 里；事件仍随轮次入档，回放时被忽略是无害的）。
+      // 求职采集进度：只绑定产生事件的会话；后台会话不能抢占当前画面。
       void import("../views/browser/browser-use.js")
-        .then((m) => m.notifyJobLiveProgress())
+        .then((m) => m.notifyJobLiveProgress(sid || state.currentId))
         .catch(() => {});
       break;
-    case "tool_call": upsertToolCall(ablock, ev, visible); break;
+    case "tool_call": upsertToolCall(ablock, ev, visible, sid); break;
     case "tool_result": sealStreamingParts(ablock); fillToolResult(ablock, ev, sid, visible); break;
-    case "node": addNodeChip(ablock, ev.name, visible); break;
+    case "node": addNodeChip(ablock, ev.name, visible, sid); break;
     case "ai_message": {
       sealStreamingParts(ablock);
       const last = ablock.parts[ablock.parts.length - 1];
@@ -312,7 +339,7 @@ export function handleEvent(ev: AgentEvent, ablock: AssistantBlock, sid: string 
       if (!last || last.p !== "text" || last.text !== content) {
         const part: AssistantPart = { p: "text", text: content, streaming: false };
         ablock.parts.push(part);
-        mountPart(ablock, part);
+        mountPart(ablock, part, sid);
       }
       refreshConclusionMedia(ablock);
       break;
@@ -328,7 +355,7 @@ export function handleEvent(ev: AgentEvent, ablock: AssistantBlock, sid: string 
         : `无头模式自动假设：${ev.assumption}`;
       const part: AssistantPart = { p: "text", text: `> ${text}`, streaming: false };
       ablock.parts.push(part);
-      mountPart(ablock, part);
+      mountPart(ablock, part, sid);
       break;
     }
     case "task_usage": {
@@ -362,7 +389,7 @@ export function handleEvent(ev: AgentEvent, ablock: AssistantBlock, sid: string 
         handoffCount: ev.handoffCount,
       };
       ablock.parts.push(part);
-      mountPart(ablock, part);
+      mountPart(ablock, part, sid);
       if (visible) scrollBottom();
       break;
     }

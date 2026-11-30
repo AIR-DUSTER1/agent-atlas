@@ -165,9 +165,30 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
   await expect(page.locator("#browser-dock-url")).toHaveText("https://example.com/");
   await expect(page.locator("#browser-dock-state")).toHaveText("实时连接");
 
+  // 后台会话不能抢占当前画面；切回原会话后必须恢复对应浏览器。
+  await createChat(page);
+  await expect(page.locator("#browser-dock")).toBeHidden();
+  await expect(page.locator("#main")).not.toHaveClass(/browser-open/);
+  await page.locator("#session-list .session-item", { hasText: "打开右侧浏览器" }).first().click();
+  await expect(page.locator("#browser-dock")).toBeVisible({ timeout: 25_000 });
+  await expect(page.locator("#browser-dock-title")).toHaveText("Browser Use Test");
+
   await page.locator("#browser-dock-close").click();
   await expect(page.locator("#browser-dock")).toBeHidden();
   await expect(page.locator("#main")).not.toHaveClass(/browser-open/);
+  expect(pageErrors).toEqual([]);
+});
+
+test("求职登录失败会在结论中给出设置入口", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await login(page);
+  await createChat(page);
+  await sendMessage(page, "求职登录测试");
+  const conclusion = page.locator("#messages .md").last();
+  await expect(conclusion).toContainText("设置 → 插件 → 求职岗位", { timeout: 20_000 });
+  await expect(conclusion).toContainText("BOSS直聘 / 智联招聘");
+  await expect(conclusion).toContainText("完成扫码后重新采集");
   expect(pageErrors).toEqual([]);
 });
 

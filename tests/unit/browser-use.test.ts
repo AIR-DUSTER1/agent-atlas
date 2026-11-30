@@ -144,6 +144,7 @@ test("右侧 Browser Use 面板、样式与工具卡增强已接线", async () =
   const html = await readClientIndexHtml();
   const main = await readFile("src/client/main.ts", "utf8");
   const view = await readFile("src/client/views/browser/browser-use.ts", "utf8");
+  const events = await readFile("src/client/stream/events.ts", "utf8");
   // M4 4.4：面板 body 迁入 Vue 组件，静态帧只留 #browser-dock-mount
   const dockVue = await readFile("src/client/views/browser/browser-dock-vue.vue", "utf8");
   const serverIndex = await readFile("src/server/app.ts", "utf8");
@@ -158,7 +159,12 @@ test("右侧 Browser Use 面板、样式与工具卡增强已接线", async () =
   // 会话隔离比对必须同时认两把键：state.currentId 是会话 uuid，工具返回的 sessionId
   // 通常是 threadId（web-xxx），但 mock/旧数据可能给会话 id —— 只认一把会让画面永远收起。
   assert.match(view, /function sameSession\(/);
-  assert.match(view, /sameSession\(state\.currentId, sessionId\)/);
+  assert.match(view, /sameSession\(state\.currentId, owner\)/);
+  // 每个聊天会话单独保存 Browser Use threadId；后台事件只记录绑定，不抢当前画面。
+  assert.match(view, /browserDockByChat/);
+  assert.match(view, /ownerSessionId/);
+  assert.match(dockVue, /snapshot\.value\?\.ownerSessionId/);
+  assert.match(events, /notifyJobLiveProgress\(sid \|\| state\.currentId\)/);
   assert.match(serverIndex, /\/api\/browser\/status/);
   assert.match(serverIndex, /guardBrowserSession/);
 });

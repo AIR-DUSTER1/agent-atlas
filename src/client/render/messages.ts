@@ -40,18 +40,18 @@ async function nextDomFrame(): Promise<void> {
  * 单靠固定帧数在慢机器/大列表下会偶发拿不到；轮询让「Vue 渲染完成」成为
  * 可等待的事实而不是猜测。
  */
-async function waitForWrap(block: ChatBlock): Promise<HTMLElement | null> {
+async function waitForWrap(block: ChatBlock, sid: string | null = state.currentId): Promise<HTMLElement | null> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    const wrap = wrapOf(block);
+    if (state.currentId !== sid) return null;
+    const wrap = wrapOf(block, sid);
     if (wrap) return wrap;
     await nextDomFrame();
   }
-  return wrapOf(block);
+  return state.currentId === sid ? wrapOf(block, sid) : null;
 }
 
 /** 按块在 transcript 里的序号取 Vue 注册的容器。 */
-function wrapOf(block: ChatBlock): HTMLElement | null {
-  const sid = state.currentId;
+function wrapOf(block: ChatBlock, sid: string | null = state.currentId): HTMLElement | null {
   if (!sid) return null;
   const index = transcript(sid).indexOf(block);
   if (index < 0) return null;
@@ -59,7 +59,12 @@ function wrapOf(block: ChatBlock): HTMLElement | null {
 }
 
 /** 接管一个助手块：把已有 parts 挂进它的 .assistant-body。 */
-function hydrateAssistant(block: AssistantBlock, wrap: HTMLElement | null): void {
+function hydrateAssistant(
+  block: AssistantBlock,
+  wrap: HTMLElement | null,
+  sid: string | null = state.currentId,
+): void {
+  if (!sid || state.currentId !== sid) return;
   normalizeApprovalOrder(block);
   block._el = wrap ?? undefined;
   const body = wrap?.querySelector<HTMLElement>(".assistant-body");
@@ -78,7 +83,7 @@ function hydrateAssistant(block: AssistantBlock, wrap: HTMLElement | null): void
   body.replaceChildren();
   block._typing = null;
   blockBodies.set(block, body);
-  for (const part of block.parts) mountPart(block, part);
+  for (const part of block.parts) mountPart(block, part, sid);
   if (!block.parts.length) mountTyping(block);
   if (block._usage) updateTurnCaption(block);
   refreshAssistantCopy(block);
@@ -91,16 +96,25 @@ function hydrateAssistant(block: AssistantBlock, wrap: HTMLElement | null): void
  * 但 Vue 重渲染后 partEls/blockBodies 仍指向旧节点，界面只更新用量不显示回答。
  * 这里以 transcript 中的 part 数据为唯一事实源重建一次，保证后续增量命中新 DOM。
  */
-export async function remountAssistantParts(block: AssistantBlock): Promise<void> {
-  const wrap = await waitForWrap(block);
-  hydrateAssistant(block, wrap);
+export async function remountAssistantParts(
+  block: AssistantBlock,
+  sid: string | null = state.currentId,
+): Promise<void> {
+  if (!sid || state.currentId !== sid) return;
+  const wrap = await waitForWrap(block, sid);
+  hydrateAssistant(block, wrap, sid);
 }
 
 /**
  * 把块加入消息流：让 Vue 渲染骨架，助手块再挂 parts。
  * live=false 用于整段历史重放（不累计「新消息」角标）。
  */
-export function mountBlock(block: ChatBlock, live = true): void {
+export function mountBlock(
+  block: ChatBlock,
+  live = true,
+  sid: string | null = state.currentId,
+): void {
+  if (!sid || state.currentId !== sid) return;
   if (live) markNewMessage();
   document.getElementById("empty-session")?.classList.add("hidden");
   const store = useMessagesStore();
@@ -109,7 +123,8 @@ export function mountBlock(block: ChatBlock, live = true): void {
   // 助手块需要等 Vue 渲染出 .assistant-body 后再挂 parts
   void (async () => {
     await nextDomFrame();
-    hydrateAssistant(block, await waitForWrap(block));
+    if (state.currentId !== sid) return;
+    hydrateAssistant(block, await waitForWrap(block, sid), sid);
     scrollBottom();
   })();
 }
@@ -162,9 +177,11 @@ export function renderAll(): void {
   void (async () => {
     await nextDomFrame();
     for (const block of transcript(sid)) {
+      if (state.currentId !== sid) return;
       if (block.t !== "assistant") continue;
-      hydrateAssistant(block, await waitForWrap(block));
+      hydrateAssistant(block, await waitForWrap(block, sid), sid);
     }
+    if (state.currentId !== sid) return;
     scrollBottom(true);
     syncEmptySession();
   })();
