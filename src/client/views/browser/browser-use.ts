@@ -71,6 +71,7 @@ function publish(partial: Partial<BrowserDockSnapshot> & { visible: boolean }): 
     stateTone: "",
     meta: "会话隔离 · 空闲 10 分钟自动关闭",
     screenshotSrc: "",
+    interactive: false,
     emptyVisible: true,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -134,6 +135,7 @@ function applyPageState(page: BrowserPageState): void {
     meta: `更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`,
     stateText: page.error ? "页面异常" : page.busy ? "AI 操作中" : "实时连接",
     stateTone: page.error ? "" : page.busy ? "busy" : "live",
+    interactive: true,
     emptyVisible: Boolean(page.error),
     ...(shotChanged
       ? { screenshotSrc: `/api/browser/sessions/${encodeURIComponent(page.sessionId)}/screenshot?v=${page.updatedAt}` }
@@ -166,6 +168,9 @@ function applyJobView(view: JobLiveView): void {
     meta: `已采集 ${view.collected} 条 · ${new Date(view.startedAt).toLocaleTimeString()} 开始`,
     stateText: view.message,
     stateTone: "busy",
+    // 求职登录/采集画面也开放手动操作：无头容器里用户只能通过这里填验证码、
+    // 完成站点安全验证（登录页本身由设置弹窗内的登录窗口承载）。
+    interactive: true,
     ...(frameChanged && hasFrame ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
     emptyVisible: !hasFrame,
     ...(hasFrame
@@ -420,13 +425,22 @@ async function navigateDock(rawUrl: string): Promise<void> {
 
 /**
  * 用户在右侧画面手动操作（点击/输入/按键/滚动/清空）。
- * 只对 Browser Use 会话开放：job 采集浏览器有自己的登录入口与风控节奏，
- * 混入手动输入会打乱逐平台采集；会话已关闭时返回 false，由组件保留待输入内容。
- * 输入内容可能是账号密码，这里不打印、不落任何日志。
+ * - Browser Use 会话：走会话 operate 端点（认证 + 设备隔离 + 串行队列）；
+ * - 求职登录/采集画面：走 job 端点（无头容器里这是填短信验证码、过安全验证的唯一入口）。
+ * 输入内容可能是账号密码/验证码，这里不打印、不落任何日志。
  */
 async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
-  if (jobMode || !dockSessionId) return false;
   try {
+    if (jobMode) {
+      await api("/api/job/browser/operate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      void refreshJobView();
+      return true;
+    }
+    if (!dockSessionId) return false;
     await api(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}/operate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

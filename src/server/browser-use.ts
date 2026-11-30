@@ -18,6 +18,11 @@ import {
   resetBrowserRuntimeForTests,
 } from "./browser-runtime.js";
 import { log } from "./logging.js";
+import {
+  applyBrowserUserAction, assertBrowserKey, type BrowserUserAction,
+} from "./browser-input.js";
+
+export type { BrowserUserAction, BrowserUserActionName } from "./browser-input.js";
 
 const MAX_SESSIONS = 3;
 const IDLE_TTL_MS = 10 * 60_000;
@@ -32,10 +37,6 @@ const TEXT_LIMIT = 6_000;
 const ELEMENT_LIMIT = 80;
 const ELEMENT_VALUE_LIMIT = 160;
 const VIEWPORT = { width: 1280, height: 800 } as const;
-/** 用户手动输入单次上限：登录账号/验证码足够，避免把大段文本当输入风暴。 */
-const USER_INPUT_TEXT_LIMIT = 2_000;
-/** 键盘按键白名单：先允许修饰键前缀（Control+L / Shift+Enter），再允许基础键。 */
-const KEY_PATTERN = /^(?:(?:Shift|Control|Alt|Meta)\+)*(?:[A-Za-z0-9]|Arrow(?:Up|Down|Left|Right)|Enter|Escape|Tab|Backspace|Delete|Home|End|PageUp|PageDown|Space|F(?:[1-9]|1[0-2]))$/;
 
 export interface BrowserUsePublicStatus {
   available: boolean;
@@ -454,11 +455,7 @@ export async function actOnBrowser(
   return enqueue(session, async () => {
     const page = latestPage(session);
     if (action === "press") {
-      const key = String(input.key || "").trim();
-      if (!KEY_PATTERN.test(key)) {
-        throw new Error("key 格式非法：示例 Enter、Tab、Control+L");
-      }
-      await page.keyboard.press(key);
+      await page.keyboard.press(assertBrowserKey(input.key));
     } else {
       const ref = String(input.ref || "").trim();
       const locator = elementLocator(session, ref);
@@ -493,17 +490,6 @@ export async function scrollBrowser(
 }
 
 /** 用户在右侧画面里手动操作浏览器：点击、输入、按键、滚动、清空聚焦输入框。 */
-export type BrowserUserActionName = "click" | "type" | "press" | "scroll" | "clear";
-
-export interface BrowserUserAction {
-  action: BrowserUserActionName;
-  x?: number;
-  y?: number;
-  text?: string;
-  key?: string;
-  deltaY?: number;
-}
-
 /**
  * 用户手动操作与 AI 动作走同一条 enqueue 串行队列，避免两路输入同时抢焦点。
  * 隐私边界：输入文本可能是账号/密码/验证码，审计只记录动作名，绝不记录内容。
@@ -513,53 +499,8 @@ export async function userActOnBrowser(
   input: BrowserUserAction,
 ): Promise<BrowserToolResult> {
   const session = requireSession(rawSessionId);
-  if (!input || typeof input !== "object") {
-    throw new Error("操作参数缺失：请提供 action=click / type / press / scroll / clear");
-  }
   return enqueue(session, async () => {
-    const page = latestPage(session);
-    switch (input.action) {
-      case "click": {
-        const x = Number(input.x);
-        const y = Number(input.y);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-          throw new Error("点击坐标缺失：请先在画面上点击目标位置");
-        }
-        if (x < 0 || y < 0 || x >= VIEWPORT.width || y >= VIEWPORT.height) {
-          throw new Error(`点击坐标超出画面范围（${VIEWPORT.width}×${VIEWPORT.height}），请重新点击`);
-        }
-        await page.mouse.click(x, y);
-        break;
-      }
-      case "type": {
-        const text = String(input.text ?? "");
-        if (!text) throw new Error("输入内容不能为空");
-        if (text.length > USER_INPUT_TEXT_LIMIT) throw new Error(`单次输入最多 ${USER_INPUT_TEXT_LIMIT} 字`);
-        await page.keyboard.type(text);
-        break;
-      }
-      case "press": {
-        const key = String(input.key ?? "").trim();
-        if (!KEY_PATTERN.test(key)) throw new Error("key 格式非法：示例 Enter、Tab、Control+L");
-        await page.keyboard.press(key);
-        break;
-      }
-      case "clear": {
-        // 聚焦输入框全选后删除：密码输错时不用刷新整页（页面里的表单状态会丢）。
-        await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
-        await page.keyboard.press("Backspace");
-        break;
-      }
-      case "scroll": {
-        const raw = Number(input.deltaY);
-        if (!Number.isFinite(raw) || raw === 0) throw new Error("滚动距离不能为 0");
-        const deltaY = Math.max(-2_000, Math.min(2_000, Math.round(raw)));
-        await page.mouse.wheel(0, deltaY);
-        break;
-      }
-      default:
-        throw new Error("不支持的操作：仅支持 click / type / press / scroll / clear");
-    }
+    await applyBrowserUserAction(latestPage(session), input, VIEWPORT);
     await new Promise((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
     writeAudit("browser.userAction", { sessionId: session.id, action: input.action });
     return captureAndSnapshot(session);

@@ -12,6 +12,8 @@ import { MemorySaver } from "@langchain/langgraph";
 import { browserOpenTool, browserTools } from "../../src/tools-browser.js";
 import { normalizeBrowserSessionId, userActOnBrowser } from "../../src/server/browser-use.js";
 import { browserOperateBodySchema } from "../../src/server/routes/browser-use.js";
+import { assertBrowserKey } from "../../src/server/browser-input.js";
+import { operateJobLivePage } from "../../src/server/job-browser.js";
 import { browserDisplayName, browserLaunchArgs, findBrowserExecutable, resetBrowserRuntimeForTests } from "../../src/server/browser-runtime.js";
 import { assertAllowedHttpUrl, assertAllowedWebSocketUrl, isPrivateHost } from "../../src/url-guard.js";
 import { generalProfileWithPlugins } from "../../src/agent/general.js";
@@ -218,4 +220,35 @@ test("右侧画面支持用户手动操作：点击/输入/按键/滚动接线",
   assert.match(view, /\/operate/);
   assert.match(app, /jsonBody\(browserOperateBodySchema\)/);
   assert.match(css, /browser-dock-inputbar/);
+});
+
+test("按键白名单：支持修饰键组合与常用键，拒绝未知键名", () => {
+  assert.equal(assertBrowserKey("Enter"), "Enter");
+  assert.equal(assertBrowserKey("Tab"), "Tab");
+  assert.equal(assertBrowserKey("Control+L"), "Control+L");
+  assert.throws(() => assertBrowserKey("BadKey"), /key 格式非法/);
+  assert.throws(() => assertBrowserKey(""), /key 格式非法/);
+});
+
+test("Docker 登录：求职登录窗口内嵌实时画面与手动操作接线", async () => {
+  // 真实故障：容器无显示服务器，登录浏览器是无头的；右侧 dock 又被求职弹窗
+  // （z-index 140）盖住，用户点击登录后看不到任何窗口，也无法填短信验证码。
+  const [panel, browser, routes, app] = await Promise.all([
+    readFile("src/client/views/job/job-panel-vue.vue", "utf8"),
+    readFile("src/server/job-browser.ts", "utf8"),
+    readFile("src/server/routes/job.ts", "utf8"),
+    readFile("src/server/app.ts", "utf8"),
+  ]);
+  assert.match(panel, /id="job-login-live"/);
+  assert.match(panel, /\/api\/job\/browser\/screenshot/);
+  assert.match(panel, /class="job-login-type"/);
+  assert.match(panel, /\/api\/job\/browser\/operate/);
+  assert.match(panel, /useLiveBrowserInput/);
+  assert.match(browser, /operateJobLivePage/);
+  assert.match(browser, /JOB_BROWSER_VIEWPORT/);
+  assert.match(routes, /handleJobBrowserOperate/);
+  assert.match(routes, /jobOperateBodySchema/);
+  assert.match(app, /jsonBody\(jobOperateBodySchema\)/);
+  // 没有 live 页面时给中文提示，而不是 TypeError
+  await assert.rejects(() => operateJobLivePage({ action: "clear" }), /没有正在进行的登录或采集/);
 });

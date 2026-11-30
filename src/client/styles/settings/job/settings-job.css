@@ -17,6 +17,34 @@
 }
 #job-modal h2 { margin: 0 0 6px; font-size: var(--font-md); }
 #job-modal .kb-actions { flex-wrap: wrap; }
+
+/* 登录窗口：Docker 无显示服务器时，无头浏览器的实时画面 + 手动输入是唯一登录入口。 */
+.job-login-live {
+  margin: 10px 0 12px; padding: 10px 12px;
+  border: 1px solid var(--border-soft); border-radius: var(--radius-md); background: var(--bg);
+}
+.job-login-live-head { display: flex; align-items: baseline; gap: 10px; }
+.job-login-live-head strong { font-size: var(--font-sm); color: var(--text-2); }
+.job-login-live-state {
+  min-width: 0; color: var(--text-3); font-size: 11px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.job-login-live-canvas {
+  margin-top: 8px; min-height: 200px; max-height: 360px;
+  display: grid; place-items: center; overflow: hidden;
+  border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-side);
+}
+.job-login-live-canvas img {
+  max-width: 100%; max-height: 360px; cursor: pointer; background: #fff;
+}
+.job-login-live-controls { margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+.job-login-type {
+  flex: 1; min-width: 0; padding: 5px 9px; border: 1px solid var(--border-soft);
+  border-radius: 7px; background: var(--bg-input); color: var(--text-2);
+  font: 12px var(--mono);
+}
+.job-login-type:focus { outline: none; border-color: var(--accent); color: var(--text); }
+.job-login-type::placeholder { color: var(--text-3); }
 .job-check-list { display: grid; gap: 4px; margin: 8px 0 12px; }
 .job-check-row { display: flex; gap: 10px; align-items: baseline; font-size: var(--font-sm); }
 .job-check-label { flex: none; width: 180px; color: var(--text-3); }

@@ -54,59 +54,26 @@ function close(): void {
 }
 
 // ---------------------------------------------------------------------------
-// 用户手动操作：点击画面按坐标换算成 1280×800 视口坐标，输入文字投给页面里
-// 当前聚焦的输入框。job 源（sessionId 为空）不开放手动操作，避免打乱采集节奏。
+// 用户手动操作：画面点击/滚动/输入都走共享组合式函数（与求职登录窗口同一套
+// 坐标换算与节流）。interactive 由快照声明：Browser Use 会话与求职登录/采集
+// 画面为 true，避免未就绪时把点击投给错误目标。
 // ---------------------------------------------------------------------------
-const operable = computed(() => visible.value && Boolean(snapshot.value?.sessionId));
-const typeText = ref("");
+import { useLiveBrowserInput } from "../../modules/live-browser-input.js";
+
+const operable = computed(() => visible.value && snapshot.value?.interactive === true);
 
 function operate(input: BrowserDockUserInput): Promise<boolean> {
   return window.__agentatlasBrowserDockCommands?.operate?.(input) ?? Promise.resolve(false);
 }
 
-function clickScreen(event: MouseEvent): void {
-  if (!operable.value) return;
-  const img = event.currentTarget as HTMLImageElement | null;
-  if (!img) return;
-  const rect = img.getBoundingClientRect();
-  // object-fit: contain 下 img 元素盒本身保持图片比例；naturalWidth 是服务端
-  // 视口宽度（1280），用它换算就能和服务端的坐标校验对齐。
-  const width = img.naturalWidth || rect.width;
-  const height = img.naturalHeight || rect.height;
-  if (rect.width <= 0 || rect.height <= 0 || width <= 0 || height <= 0) return;
-  const x = Math.round(((event.clientX - rect.left) / rect.width) * width);
-  const y = Math.round(((event.clientY - rect.top) / rect.height) * height);
-  if (x < 0 || y < 0 || x >= width || y >= height) return;
-  void operate({ action: "click", x, y });
-}
-
-let lastWheelAt = 0;
-function wheelScreen(event: WheelEvent): void {
-  if (!operable.value) return;
-  // 节流：一次滚动只发一个动作；服务端还要等 450ms 稳定再截图，堆请求只会更慢。
-  const now = Date.now();
-  if (now - lastWheelAt < 180) return;
-  lastWheelAt = now;
-  const magnitude = Math.max(120, Math.min(1_200, Math.abs(event.deltaY) * 2 || 400));
-  void operate({ action: "scroll", deltaY: event.deltaY < 0 ? -magnitude : magnitude });
-}
-
-async function submitText(): Promise<void> {
-  const text = typeText.value;
-  if (!text || !operable.value) return;
-  // 失败时保留输入：可能是页面输入框尚未聚焦，用户点一下输入框即可重试。
-  if (await operate({ action: "type", text })) typeText.value = "";
-}
-
-function pressKey(key: "Enter" | "Tab"): void {
-  if (!operable.value) return;
-  void operate({ action: "press", key });
-}
-
-function clearField(): void {
-  if (!operable.value) return;
-  void operate({ action: "clear" });
-}
+const {
+  text: typeText,
+  clickScreen,
+  wheelScreen,
+  submitText,
+  pressKey,
+  clearField,
+} = useLiveBrowserInput(operate, operable);
 
 // ---------------------------------------------------------------------------
 // 地址栏点击编辑：默认只读 span（e2e 文本契约），点击换成 input，回车提交导航。

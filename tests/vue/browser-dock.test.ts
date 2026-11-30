@@ -24,6 +24,7 @@ function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnap
     stateTone: "live",
     meta: "更新于 10:00:00 · 会话隔离",
     screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=1",
+    interactive: true,
     emptyVisible: false,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -199,10 +200,11 @@ describe("Browser Use 画面", () => {
     expect(operate).toHaveBeenCalledWith({ action: "clear" });
   });
 
-  it("job 画面（无 sessionId）不开放手动操作", async () => {
+  it("快照未声明 interactive 时手动操作栏禁用", async () => {
     window.__agentatlasBrowserDock = snapshot({
+      interactive: false,
       sessionId: "",
-      screenshotSrc: "/api/job/browser/screenshot?v=1",
+      screenshotSrc: "",
       title: "岗位采集",
     });
     await mountAndSettle();

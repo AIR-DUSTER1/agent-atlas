@@ -66,7 +66,7 @@ test("每个读请求体的路由文件都显式导出请求 schema", async () =
     "activeProjectBodySchema", "fsListBodySchema", "fsSearchBodySchema", "fsReadBodySchema",
     "fsOpenRemoteBodySchema", "uploadBodySchema", "ragClearBodySchema", "ragConfigBodySchema",
     "ragTestBodySchema", "ragIngestBodySchema", "ragSearchBodySchema", "beikeKeyBodySchema",
-    "beikeOpBodySchema", "jobConfigBodySchema", "jobPlatformBodySchema", "jobNavigateBodySchema",
+    "beikeOpBodySchema", "jobConfigBodySchema", "jobPlatformBodySchema", "jobNavigateBodySchema", "jobOperateBodySchema",
     "browserCloseBodySchema", "browserNavigateBodySchema", "browserOperateBodySchema", "chatBodySchema", "resumeBodySchema",
     "externalAgentBodySchema", "externalAgentUpdateBodySchema",
   ]) {

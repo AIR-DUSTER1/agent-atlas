@@ -30,6 +30,8 @@ export interface BrowserDockSnapshot {
   meta: string;
   /** 截图画面的地址（带 updatedAt 版本参数；空串 = 尚无画面）。 */
   screenshotSrc: string;
+  /** 是否允许用户手动操作（Browser Use 会话与求职登录/采集画面都支持）。 */
+  interactive?: boolean;
   emptyVisible: boolean;
   emptyTitle: string;
   emptyDetail: string;

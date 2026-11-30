@@ -26,8 +26,12 @@ export const jobPlatformBodySchema = z.object({ platform: z.unknown().optional()
 export const jobNavigateBodySchema = z.object({
   url: z.string({ error: "请输入要访问的网址" }).optional(),
 }).passthrough();
+// 登录/采集画面的手动操作与 Browser Use 同一套动作契约，直接复用 schema 定义；
+// 单独导出别名，保持「每个读体路由文件都声明 schema」的守门口径。
+export { browserOperateBodySchema as jobOperateBodySchema } from "./browser-use.js";
 import { diagnoseJobs, doctorJob, getJobPublic, saveJobConfig, startLogin, JOB_PLATFORMS, type JobPlatform } from "../job.js";
-import { navigateJobLivePage } from "../job-browser.js";
+import { navigateJobLivePage, operateJobLivePage } from "../job-browser.js";
+import type { BrowserUserAction } from "../browser-input.js";
 import { getJobLiveScreenshot, pollJobLiveView } from "../job-live.js";
 import { bumpConfigVersion } from "../sessions.js";
 
@@ -126,6 +130,23 @@ export async function handleJobBrowserNavigate(res: ServerResponse, req: Incomin
     if (!url) throw new Error("请输入要访问的网址");
     const finalUrl = await navigateJobLivePage(url);
     sendJson(res, 200, { ok: true, url: finalUrl });
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * POST /api/job/browser/operate —— 用户在登录/采集画面里手动操作。
+ * Docker 无显示服务器时登录浏览器是无头的，这里是用户填手机号、短信验证码、
+ * 完成安全验证的唯一入口；动作直连 live page，不排进采集队列。
+ * 输入内容可能是账号/密码/验证码，不写日志、不写审计。
+ */
+export async function handleJobBrowserOperate(res: ServerResponse, req: IncomingMessage): Promise<void> {
+  try {
+    const body = parsedJsonOf<BrowserUserAction>(req)!;
+    await operateJobLivePage(body);
+    sendJson(res, 200, { ok: true });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
