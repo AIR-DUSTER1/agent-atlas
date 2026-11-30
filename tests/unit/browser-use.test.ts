@@ -10,7 +10,8 @@ import { afterEach, beforeEach, test } from "node:test";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph";
 import { browserOpenTool, browserTools } from "../../src/tools-browser.js";
-import { normalizeBrowserSessionId } from "../../src/server/browser-use.js";
+import { normalizeBrowserSessionId, userActOnBrowser } from "../../src/server/browser-use.js";
+import { browserOperateBodySchema } from "../../src/server/routes/browser-use.js";
 import { browserDisplayName, browserLaunchArgs, findBrowserExecutable, resetBrowserRuntimeForTests } from "../../src/server/browser-runtime.js";
 import { assertAllowedHttpUrl, assertAllowedWebSocketUrl, isPrivateHost } from "../../src/url-guard.js";
 import { generalProfileWithPlugins } from "../../src/agent/general.js";
@@ -181,4 +182,40 @@ test("内置浏览器不挂死：启动有超时 + 缺参给中文提示", async
   // 工具参数来自模型：input 缺失必须是中文可行动提示，不能是 TypeError
   assert.match(source, /input: \{[^}]*\} = \{\}/, "actOnBrowser 的 input 必须有默认值");
   assert.match(source, /操作参数缺失/);
+});
+
+test("用户手动操作 schema：只收已知动作，坐标/文本类型严格", () => {
+  assert.equal(browserOperateBodySchema.safeParse({ action: "click", x: 10, y: 20 }).success, true);
+  assert.equal(browserOperateBodySchema.safeParse({ action: "type", text: "13800000000" }).success, true);
+  assert.equal(browserOperateBodySchema.safeParse({ action: "press", key: "Enter" }).success, true);
+  assert.equal(browserOperateBodySchema.safeParse({ action: "scroll", deltaY: 400 }).success, true);
+  assert.equal(browserOperateBodySchema.safeParse({ action: "clear" }).success, true);
+  assert.equal(browserOperateBodySchema.safeParse({ action: "drag", x: 1, y: 2 }).success, false);
+  assert.equal(browserOperateBodySchema.safeParse({ action: "click", x: "10", y: 20 }).success, false);
+});
+
+test("用户手动操作未打开会话时给中文提示，不启动浏览器", async () => {
+  await assert.rejects(
+    () => userActOnBrowser("missing-session", { action: "clear" }),
+    /Browser Use 尚未打开|请先调用 browser_open/,
+  );
+});
+
+test("右侧画面支持用户手动操作：点击/输入/按键/滚动接线", async () => {
+  const dockVue = await readFile("src/client/views/browser/browser-dock-vue.vue", "utf8");
+  const view = await readFile("src/client/views/browser/browser-use.ts", "utf8");
+  const app = await readFile("src/server/app.ts", "utf8");
+  const css = await readFile("src/client/styles/browser/browser-use.css", "utf8");
+  // 画面点击按坐标换算后提交；滚轮用 prevent 避免带动聊天区
+  assert.match(dockVue, /@click="clickScreen"/);
+  assert.match(dockVue, /@wheel\.prevent="wheelScreen"/);
+  assert.match(dockVue, /id="browser-dock-type"/);
+  assert.match(dockVue, /id="browser-dock-type-send"/);
+  assert.match(dockVue, /id="browser-dock-key-enter"/);
+  assert.match(dockVue, /id="browser-dock-clear"/);
+  // 命令面：输入内容只经 operate 上报，不在客户端留日志
+  assert.match(view, /operate: operateDock/);
+  assert.match(view, /\/operate/);
+  assert.match(app, /jsonBody\(browserOperateBodySchema\)/);
+  assert.match(css, /browser-dock-inputbar/);
 });

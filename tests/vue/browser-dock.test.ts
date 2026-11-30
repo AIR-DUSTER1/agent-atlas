@@ -174,4 +174,38 @@ describe("Browser Use 画面", () => {
     expect(document.querySelector(".browser-dock-url-input")).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  it("手动操作栏：输入文字、回车与清空只发命令意图，成功后清空输入框", async () => {
+    const operate = vi.fn().mockResolvedValue(true);
+    window.__agentatlasBrowserDockCommands = { operate };
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+
+    const input = document.getElementById("browser-dock-type") as HTMLInputElement;
+    expect(input.disabled).toBe(false);
+    input.value = "13800000000";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    // v-model 更新是异步的：按钮的 :disabled 依赖 typeText，必须先等一拍再点，
+    // 否则点到的是仍处于 disabled 状态的按钮（原生按钮不派发 click）。
+    await flushPromises();
+    document.getElementById("browser-dock-type-send")!.dispatchEvent(new Event("click", { bubbles: true }));
+    await flushPromises();
+    expect(operate).toHaveBeenCalledWith({ action: "type", text: "13800000000" });
+    expect(input.value).toBe("");
+
+    document.getElementById("browser-dock-key-enter")!.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(operate).toHaveBeenCalledWith({ action: "press", key: "Enter" });
+    document.getElementById("browser-dock-clear")!.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(operate).toHaveBeenCalledWith({ action: "clear" });
+  });
+
+  it("job 画面（无 sessionId）不开放手动操作", async () => {
+    window.__agentatlasBrowserDock = snapshot({
+      sessionId: "",
+      screenshotSrc: "/api/job/browser/screenshot?v=1",
+      title: "岗位采集",
+    });
+    await mountAndSettle();
+    expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
+  });
 });

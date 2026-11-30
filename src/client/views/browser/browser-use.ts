@@ -13,7 +13,7 @@
 import { ApiError, api } from "../../core/api.js";
 import { $ } from "../../core/dom.js";
 import { state } from "../../core/state.js";
-import type { BrowserDockSnapshot } from "../../stores/browser/browser-dock.js";
+import type { BrowserDockSnapshot, BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
 import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
 const POLL_INTERVAL_MS = 1_200;
@@ -418,10 +418,33 @@ async function navigateDock(rawUrl: string): Promise<void> {
   });
 }
 
+/**
+ * 用户在右侧画面手动操作（点击/输入/按键/滚动/清空）。
+ * 只对 Browser Use 会话开放：job 采集浏览器有自己的登录入口与风控节奏，
+ * 混入手动输入会打乱逐平台采集；会话已关闭时返回 false，由组件保留待输入内容。
+ * 输入内容可能是账号密码，这里不打印、不落任何日志。
+ */
+async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
+  if (jobMode || !dockSessionId) return false;
+  try {
+    await api(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}/operate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    // 立即拉一次新画面；轮询在 1.2s 后本来也会到，这里让用户操作即时可见。
+    void refreshBrowserDock();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function bindBrowserDock(): void {
   window.__agentatlasBrowserDockCommands = {
     close: closeDockSession,
     navigate: (url: string) => { void navigateDock(url).catch(() => {}); },
+    operate: operateDock,
   };
   // 面板挂载一次（幂等）：启动即挂上空态，首次 openBrowserDock 直接可见。
   void import("./browser-dock-vue.js")

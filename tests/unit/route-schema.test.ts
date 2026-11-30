@@ -67,7 +67,7 @@ test("每个读请求体的路由文件都显式导出请求 schema", async () =
     "fsOpenRemoteBodySchema", "uploadBodySchema", "ragClearBodySchema", "ragConfigBodySchema",
     "ragTestBodySchema", "ragIngestBodySchema", "ragSearchBodySchema", "beikeKeyBodySchema",
     "beikeOpBodySchema", "jobConfigBodySchema", "jobPlatformBodySchema", "jobNavigateBodySchema",
-    "browserCloseBodySchema", "browserNavigateBodySchema", "chatBodySchema", "resumeBodySchema",
+    "browserCloseBodySchema", "browserNavigateBodySchema", "browserOperateBodySchema", "chatBodySchema", "resumeBodySchema",
     "externalAgentBodySchema", "externalAgentUpdateBodySchema",
   ]) {
     assert.match(app, new RegExp(`jsonBody\\(${name.replace(/\$/g, "\\$")}`), `app.ts 必须挂 ${name}`);
