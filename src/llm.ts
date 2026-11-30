@@ -32,6 +32,7 @@ import { resolveReasoning } from "./reasoning.js";
 import { defaultModelRuntime, type ModelRuntimeConfig } from "./model-runtime.js";
 import { PRODUCT_NAME, PRODUCT_USER_AGENT } from "./product.js";
 import { patchReasoningPayload, rememberHistoryReasoning } from "./reasoning-passthrough.js";
+import { createResponsesCompatFetch } from "./llm-responses-compat.js";
 
 /** 各协议客户端的统一视图：保证 bindTools 一定存在（图的代码都依赖它） */
 type ChatModelLike = BaseChatModel & {
@@ -283,7 +284,9 @@ export function createChatModel(temperature = 0, options: ChatModelOptions = {})
           baseURL: runtime.baseURL,
           timeout: requestTimeoutMs,
           ...(defaultHeaders ? { defaultHeaders } : {}),
-          fetch: transportFetch,
+          // 兼容修补：部分网关的 reasoning item 不带 summary，@langchain/openai 会
+          // 在流式转换里对它 .map 崩掉（真实事故，见 llm-responses-compat.ts）。
+          fetch: createResponsesCompatFetch(transportFetch),
         },
       }) as unknown as ChatModelLike;
 

@@ -128,7 +128,7 @@ test("房产 Agent 图拒绝伪造的开发工具调用，不执行也不中断"
     new AIMessage("当前 Agent 不支持该操作。"),
   ])), { checkpointer: new MemorySaver() });
   const result = await graph.invoke(
-    { messages: [new HumanMessage("执行命令")] },
+    { messages: [new HumanMessage("在北京租房的会话里执行命令")] },
     { configurable: { thread_id: "isolation-estate" } }
   ) as unknown as GraphResult;
 
@@ -145,7 +145,7 @@ test("房产 Agent 图拒绝伪造的 write_file 调用，不执行也不中断"
     new AIMessage("当前 Agent 不支持该操作。"),
   ])), { checkpointer: new MemorySaver() });
   const result = await graph.invoke(
-    { messages: [new HumanMessage("写一个文件")] },
+    { messages: [new HumanMessage("在北京的租房会话里写一个文件")] },
     { configurable: { thread_id: "isolation-estate-write" } }
   ) as unknown as GraphResult;
 
@@ -179,7 +179,7 @@ test("房产 Agent 的 house_appoint 进入审批，停在工具执行之前", a
     }),
   ])), { checkpointer: new MemorySaver() });
   const result = await graph.invoke(
-    { messages: [new HumanMessage("帮我预约看房")] },
+    { messages: [new HumanMessage("帮我在北京预约看房")] },
     { configurable: { thread_id: "approval-estate" } }
   ) as unknown as GraphResult;
 

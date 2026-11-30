@@ -71,9 +71,30 @@ export const jobProfile: AgentProfile = {
   systemPrompt: SYSTEM_PROMPT,
   tools,
   approvalDescriptions: jobApprovals,
+  // 代码硬兜底（同房产）：采集城市是硬前提，用户消息没出现支持的城市名时强制弹卡，
+  // 不依赖模型是否遵守提示词。选项与 JOB_SUPPORTED_CITIES 保持一致。
+  clarifySlots: [
+    {
+      id: "city",
+      question: "岗位要在哪个城市采集？",
+      detect: ["青岛", "济南", "北京", "上海", "深圳", "杭州", "成都"],
+      options: [
+        { id: "A", label: "北京", description: "北京在招岗位" },
+        { id: "B", label: "上海", description: "上海在招岗位" },
+        { id: "C", label: "深圳", description: "深圳在招岗位" },
+        { id: "D", label: "杭州", description: "杭州在招岗位" },
+        { id: "E", label: "成都", description: "成都在招岗位" },
+        { id: "F", label: "青岛", description: "青岛在招岗位" },
+        { id: "G", label: "济南", description: "济南在招岗位" },
+      ],
+    },
+  ],
   analystGuidance: [
     "求职任务补充规则：",
     "- 岗位方向、城市、期望月薪、工作年限是采集的关键前提；缺任何一项都必须澄清，不得自行假设。",
+    // 同租房：这些前提缺失时必须走 questions（澄清卡），不能在正文里追问——正文追问
+    // 用户只能手打，等于把采集卡死。
+    "- 上述任一前提缺失时 understood 必须为 false、questions 必须非空；禁止判 understood=true 后在回答正文里追问。",
     "- 这几项通常同时缺失：放进同一个 questions 数组一次问完（最多 4 题），不要让用户分四轮回答。",
     "- 用户说「随便看看」也要至少确认城市与方向，否则采集没有意义。",
     "- 用户提到具体公司名时，先确认是想看这家公司的在招岗位还是想投递，避免误解。",

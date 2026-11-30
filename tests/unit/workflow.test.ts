@@ -458,3 +458,21 @@ test("工具返回 stopAgent 时生成登录收尾并结束本轮，不再调用
   assert.match(String(last?.content), /请按以下步骤恢复/);
   assert.match(String(last?.content), /保存成功后回复「继续」/);
 });
+
+test("分析提示词禁止「正文追问」：必填前提缺失必须走 questions 澄清卡", async () => {
+  // 真实事故：租房需求写了户型/预算/配套，唯独没说城市 —— 模型按「约束都给了」
+  // 判 understood=true，然后在回答正文里问「您想租哪个城市」，澄清卡不出现，
+  // 用户只能手打，任务看起来卡住。修复：提示词明确必填前提优先于「不要多问」。
+  const { ANALYZE_PROMPT } = await import("../../src/agent/workflow/prompts.js");
+  assert.match(ANALYZE_PROMPT, /必填前提/);
+  assert.match(ANALYZE_PROMPT, /禁止先判 understood=true、再在执行阶段的回答正文里向用户追问/);
+  assert.match(ANALYZE_PROMPT, /补充规则的必填前提优先于第 1 条/);
+
+  const { estateProfile } = await import("../../src/agent/estate.js");
+  assert.match(estateProfile.analystGuidance ?? "", /城市缺失时 understood 必须为 false/);
+  assert.match(estateProfile.analystGuidance ?? "", /禁止把城市追问留到执行阶段的回答正文里/);
+
+  const { jobProfile } = await import("../../src/agent/job.js");
+  assert.match(jobProfile.analystGuidance ?? "", /questions 必须非空/);
+  assert.match(jobProfile.analystGuidance ?? "", /禁止判 understood=true 后在回答正文里追问/);
+});
