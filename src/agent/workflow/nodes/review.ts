@@ -29,9 +29,15 @@ import type { WorkflowStateType } from "../state.js";
  * 前置动作的回答仍走正常反思，不会被这条捷径放行。
  */
 function answerExplainsBlocker(answer: string, blocker: ToolUserActionBlocker): boolean {
-  return blocker.kind === "login"
-    ? /登录|鉴权|授权|扫码/.test(answer)
-    : /设置|目录|权限|不可写|配置/.test(answer);
+  switch (blocker.kind) {
+    case "login":
+      return /登录|鉴权|授权|扫码/.test(answer);
+    case "wait":
+      // 限流冷却：回答必须说明要等待，而不是换个参数马上重试。
+      return /繁忙|限流|冷却|等待|稍后|秒/.test(answer);
+    case "config":
+      return /设置|目录|权限|不可写|配置|安装|升级/.test(answer);
+  }
 }
 
 export function createReviewNode(runtime: WorkflowRuntime) {

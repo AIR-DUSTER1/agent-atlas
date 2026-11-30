@@ -67,6 +67,42 @@ const jobLoginBlockedTool = tool(
 
 const jobLoginBlockedProfile: AgentProfile = { ...testProfile, id: "job", tools: [jobLoginBlockedTool] };
 
+/** 模拟贝壳登录失效：主查询 house_search 返回 authRequired + stopAgent（此前不在白名单）。 */
+const estateLoginStoppedTool = tool(
+  async () => JSON.stringify({
+    error: "贝壳鉴权未通过：当前用户的 Key 可能已失效或已过期，请在登录卡中重新扫码获取并保存。",
+    authRequired: true,
+    loginUrl: "https://building.ke.com/?action=get-key&source=agentatlas",
+    loginOpened: true,
+    stopAgent: true,
+  }),
+  {
+    name: "house_search",
+    description: "测试用贝壳搜索工具",
+    schema: z.object({ houseId: z.string().optional() }),
+  },
+);
+
+const estateLoginStoppedProfile: AgentProfile = { ...testProfile, id: "estate", tools: [estateLoginStoppedTool] };
+
+/** 模拟贝壳服务限流冷却：没有 stopAgent，但明确要求等待 retryAfterMs 后再试。 */
+const estateCooldownTool = tool(
+  async () => JSON.stringify({
+    ok: false,
+    error: "房源数据服务暂时繁忙，系统已暂停当前用户的同源查询。请等待约 60 秒后再试。",
+    failureKind: "temporary_unavailable",
+    retryAfterMs: 60_000,
+    cooldownActive: true,
+  }),
+  {
+    name: "house_search",
+    description: "测试用贝壳冷却工具",
+    schema: z.object({ houseId: z.string().optional() }),
+  },
+);
+
+const estateCooldownProfile: AgentProfile = { ...testProfile, id: "estate", tools: [estateCooldownTool] };
+
 /**
  * 可脚本化的工具调用假模型：响应为 "TOOL" 时发一次 calculator 调用（直接执行，
  * 不触发审批也不触碰风险评估模型），否则按原文输出。用来模拟「连续回炉期间
@@ -571,4 +607,81 @@ test("需要用户处理的工具判定：登录/配置阻塞命中，普通失�
     name: "job_query",
   });
   assert.equal(latestTurnToolBlocker([human, ai, other]), null);
+});
+
+test("house_search 返回登录失效时立即收尾，不再回炉", async () => {
+  // 真实事故：房产 Agent 主查询走 house_search，登录失效时同样返回
+  // authRequired + stopAgent，但 stopAgent 白名单原先只有 house_lookup /
+  // house_market → 回到模型回答 → 反思回炉，登录说明被重复三遍。
+  const agentFake = new ScriptedToolCallModel(["TOOL", "不应出现的第二次回答"], "house_search");
+  const analystFake = new FakeListChatModel({
+    responses: [JSON.stringify({ understood: true, brief: "在青岛找租房", questions: [], plan: null })],
+  });
+  const reviewerFake = new FakeListChatModel({
+    responses: [JSON.stringify({ passes: true, reason: "无需反思", feedback: "" })],
+  });
+  const graph = createWorkflowGraph(estateLoginStoppedProfile, {
+    agent: agentFake as unknown as WorkflowChatModel,
+    analyst: analystFake as unknown as WorkflowChatModel,
+    reviewer: reviewerFake as unknown as WorkflowChatModel,
+  }, { checkpointer: new MemorySaver() });
+  const result = await graph.invoke(
+    { messages: [new HumanMessage("帮我在青岛找租房")] },
+    { configurable: { thread_id: `estate-stop-${randomUUID()}` } },
+  ) as unknown as { messages: BaseMessage[] };
+
+  const texts = result.messages.map((message) => String(message.content));
+  assert.equal(texts.includes("不应出现的第二次回答"), false, "登录失效不应回到模型继续回答");
+  const last = result.messages.at(-1);
+  assert.equal(last?.getType(), "ai");
+  assert.match(String(last?.content), /请按以下步骤恢复/);
+});
+
+test("贝壳限流冷却：结论说明等待后反思收口，不再回炉", async () => {
+  // 限流冷却不是「回答没写好」，而是任何重试都必须等时间过去；反思回炉只会让
+  // 模型把同一句「请等待 N 秒」重说三遍。
+  const answer = "贝壳数据服务暂时繁忙，已进入冷却，请等待约 60 秒后再试，我不会马上重复查询。";
+  const agentFake = new ScriptedToolCallModel(["TOOL", answer, "不应出现的第三次回答"], "house_search");
+  const analystFake = new FakeListChatModel({
+    responses: [JSON.stringify({ understood: true, brief: "在青岛找租房", questions: [], plan: null })],
+  });
+  const reviewerFake = new FakeListChatModel({
+    responses: Array.from({ length: 3 }, () =>
+      JSON.stringify({ passes: false, reason: "没有查到房源", feedback: "请继续查询" })),
+  });
+  const graph = createWorkflowGraph(estateCooldownProfile, {
+    agent: agentFake as unknown as WorkflowChatModel,
+    analyst: analystFake as unknown as WorkflowChatModel,
+    reviewer: reviewerFake as unknown as WorkflowChatModel,
+  }, { checkpointer: new MemorySaver() });
+  const result = await graph.invoke(
+    { messages: [new HumanMessage("帮我在青岛找租房")] },
+    { configurable: { thread_id: `estate-wait-${randomUUID()}` } },
+  ) as unknown as { messages: BaseMessage[]; reviewAttempts: number };
+
+  const texts = result.messages.map((message) => String(message.content));
+  assert.equal(texts.filter((text) => text === answer).length, 1, "等待说明只能出现一次");
+  assert.equal(texts.includes("不应出现的第三次回答"), false);
+  assert.equal(result.reviewAttempts, 1);
+});
+
+test("需要用户处理的工具判定：冷却等待命中，普通失败不命中", () => {
+  const human = new HumanMessage("帮我在青岛找租房");
+  const ai = new AIMessage({
+    content: "",
+    tool_calls: [{ name: "house_search", args: {}, id: "c1", type: "tool_call" }],
+  });
+  const cooldown = new ToolMessage({
+    content: JSON.stringify({ ok: false, cooldownActive: true, retryAfterMs: 60_000 }),
+    tool_call_id: "c1",
+    name: "house_search",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, cooldown]), { kind: "wait", tool: "house_search" });
+
+  const plain = new ToolMessage({
+    content: JSON.stringify({ ok: false, error: "贝壳查询失败" }),
+    tool_call_id: "c1",
+    name: "house_search",
+  });
+  assert.equal(latestTurnToolBlocker([human, ai, plain]), null);
 });
