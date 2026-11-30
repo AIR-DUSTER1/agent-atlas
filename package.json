@@ -1,6 +1,6 @@
 {
   "name": "agentatlas",
-  "version": "0.10.0-beta.4",
+  "version": "0.10.0-beta.5",
   "description": "可扩展的 agentatlas：LangGraph.js + TypeScript（CLI + Web + Desktop）",
   "type": "module",
   "scripts": {
@@ -91,5 +91,9 @@
     "vite": "^6.4.6",
     "vitest": "^5.1.1",
     "vue": "^3.5.46"
+  },
+  "overrides": {
+    "minimatch": "11.0.9",
+    "glob": "14.0.7"
   }
 }

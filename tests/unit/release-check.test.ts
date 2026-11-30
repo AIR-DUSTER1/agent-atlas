@@ -29,6 +29,16 @@ const PRODUCTION_ENV: NodeJS.ProcessEnv = {
   COOKIE_SECURE: "true",
 };
 
+/** 比较稳定版号；安全底线测试只接受不低于最低修复版本的依赖。 */
+function assertVersionAtLeast(actual: string, minimum: string, packageName: string): void {
+  const toParts = (value: string) => value.split("-", 1)[0].split(".").map((part) => Number(part));
+  const [actualMajor, actualMinor, actualPatch] = toParts(actual);
+  const [minMajor, minMinor, minPatch] = toParts(minimum);
+  const actualScore = actualMajor * 1_000_000 + actualMinor * 1_000 + actualPatch;
+  const minimumScore = minMajor * 1_000_000 + minMinor * 1_000 + minPatch;
+  assert.ok(actualScore >= minimumScore, `${packageName} 必须 >= ${minimum}，当前 ${actual}`);
+}
+
 async function makeRuntimeFixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "agent-release-check-"));
   await writeFile(join(root, "package.json"), JSON.stringify({
@@ -208,6 +218,27 @@ test("发布工程：依赖分类与镜像边界不回退", async () => {
   assert.ok(FORBIDDEN_RUNTIME_PATHS.includes("node_modules/electron"));
   assert.ok(FORBIDDEN_RUNTIME_PATHS.includes(".agents"));
 });
+test("依赖安全：glob 与 minimatch 不得回退到已知漏洞版本", async () => {
+  const pkg = JSON.parse(await readFile("package.json", "utf8")) as {
+    overrides?: Record<string, string>;
+  };
+  assert.ok(pkg.overrides?.glob, "必须用 overrides 固定 glob 修复版本");
+  assert.ok(pkg.overrides?.minimatch, "必须用 overrides 固定 minimatch 修复版本");
+
+  const lock = JSON.parse(await readFile("package-lock.json", "utf8")) as {
+    packages: Record<string, { version?: string }>;
+  };
+  const globVersion = lock.packages["node_modules/glob"]?.version;
+  const minimatchVersion = lock.packages["node_modules/minimatch"]?.version;
+  assert.ok(globVersion, "锁文件必须包含 glob");
+  assert.ok(minimatchVersion, "锁文件必须包含 minimatch");
+  assert.equal(globVersion, pkg.overrides.glob);
+  assert.equal(minimatchVersion, pkg.overrides.minimatch);
+  // GHSA-3g3m-2fjr-6pw4：glob 14.0.2 起修复；GHSA-g3hv-75wg-m249：minimatch 11.0.1 起修复。
+  assertVersionAtLeast(globVersion, "14.0.2", "glob");
+  assertVersionAtLeast(minimatchVersion, "11.0.1", "minimatch");
+});
+
 test("main 合并 CI 验收入口与镜像 smoke 路径保持一致", async () => {
   const pkg = JSON.parse(await readFile("package.json", "utf8")) as { scripts?: Record<string, string> };
   assert.equal(pkg.scripts?.["ci:verify"], "tsx scripts/ci-verify.ts");

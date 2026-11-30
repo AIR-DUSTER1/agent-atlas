@@ -16,6 +16,8 @@ import "../pinia.js";
 
 /** 右侧浏览器画面的完整展示状态。 */
 export interface BrowserDockSnapshot {
+  /** 发起 Browser Use / 求职采集的聊天会话 id；组件据此拒绝跨会话显示。 */
+  ownerSessionId: string;
   sessionId: string;
   /** false = 收起（#browser-dock 加 hidden、#main 去掉 browser-open）。 */
   visible: boolean;

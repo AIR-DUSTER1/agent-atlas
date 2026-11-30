@@ -26,6 +26,7 @@ import { mountTyping } from "../render/parts.js";
 import { consumeSSE, handleEvent } from "./events.js";
 import { toast } from "../ui/toast.js";
 import { parseGoalCommand } from "../modules/goal.js";
+import { loginGuidanceForTool } from "../modules/auth-guidance.js";
 import { projectIdForNewSession } from "../modules/project-view.js";
 import { exitGoalMode } from "../composer/goal.js";
 import type { AssistantBlock, ChatBlock, PendingFile, Session, SessionKind, SessionStreamState } from "../modules/types.js";
@@ -119,8 +120,8 @@ export async function send(): Promise<void> {
   const userBlock: ChatBlock = { t: "user", text: message, ...(filesMeta.length ? { files: filesMeta } : {}) };
   const ablock: AssistantBlock = { t: "assistant", parts: [] };
   arr.push(userBlock, ablock);
-  mountBlock(userBlock);
-  mountBlock(ablock);
+  mountBlock(userBlock, true, sid);
+  mountBlock(ablock, true, sid);
   saveLocal();
   state.pendingFiles = [];
   renderAttachChips();
@@ -136,7 +137,7 @@ export async function send(): Promise<void> {
   }
   // 新块挂载与后续 SSE 是异步并发的。发请求前显式等待并重新绑定 DOM，
   // 否则首轮 usage 触发的 Vue patch 可能让 partEls 指向旧节点。
-  await remountAssistantParts(ablock);
+  await remountAssistantParts(ablock, sid);
   mountTyping(ablock);
   await streamTurn("/api/chat", {
     sessionId: sid,
@@ -160,14 +161,14 @@ export async function runResume(
   } else {
     const created: AssistantBlock = { t: "assistant", parts: [] };
     transcript(sid).push(created);
-    mountBlock(created);
+    mountBlock(created, true, sid);
     ablock = created;
   }
   state.approvalResuming[sid] = true;
   try {
     // 续跑前以 part 数据重建当前 DOM 引用：审批卡会触发一次局部重绘，
     // 若不重绑，新 token 会写入 state/localStorage 却不进入用户可见正文。
-    await remountAssistantParts(ablock);
+    await remountAssistantParts(ablock, sid);
     mountTyping(ablock);
     // 审批/澄清恢复：图状态里已有 continuousMode 驱动回炉循环，这里重传只为
     // 让服务端延续放宽后的超步保险丝；标记按会话持久化，刷新后依然拿得到
@@ -214,7 +215,7 @@ async function streamTurn(
       ensureVisibleResult(ablock, sid);
       // usage 可能在本帧前触发过 Vue patch；以最终 part 状态再重建一次，
       // 确保流式光标、工具状态和最终回答与 state 完全一致。
-      await remountAssistantParts(ablock);
+      await remountAssistantParts(ablock, sid);
     }
   } catch (err) {
     const error = err as Error;
@@ -237,12 +238,18 @@ function ensureVisibleResult(ablock: AssistantBlock, sid: string): void {
   );
   if (visible) return;
   const latestTool = [...ablock.parts].reverse().find((part) => part.p === "tool" && part.result);
+  const latestAuthTool = [...ablock.parts].reverse().find((part) =>
+    part.p === "tool" && part.result && loginGuidanceForTool(part.name, part.result.content)
+  );
   let fallback = "本轮没有生成可显示的回答，请重试；上方工具结果仍可展开查看。";
-  if (latestTool?.p === "tool") {
+  if (latestAuthTool?.p === "tool" && latestAuthTool.result) {
+    fallback = loginGuidanceForTool(latestAuthTool.name, latestAuthTool.result.content)
+      || "当前操作需要先完成登录。请打开「设置 → 插件」中的对应数据源，登录成功后回复「继续」。";
+  } else if (latestTool?.p === "tool") {
     try {
       const payload = JSON.parse(latestTool.result?.content || "") as { authRequired?: boolean; error?: string };
       if (payload.authRequired) {
-        fallback = "当前操作需要先完成登录。请在上方工具卡打开官方登录页，登录成功后回复「继续」。";
+        fallback = "当前操作需要先完成登录。请打开「设置 → 插件」中的对应数据源，登录成功后回复「继续」。";
       } else if (payload.error) {
         fallback = `本轮执行未完成：${payload.error}`;
       }
@@ -379,6 +386,8 @@ export async function createSession(
   const created = { ...(data as unknown as Session), stale: false };
   state.sessions.unshift(created);
   state.currentId = created.id;
+  // 新建会话同样要通知右侧浏览器状态机，否则旧会话的 browser-open 布局会残留。
+  document.dispatchEvent(new CustomEvent("agentatlas:session-selected", { detail: { sessionId: created.id } }));
   renderSessions();
   showChatState(created);
   renderAll();

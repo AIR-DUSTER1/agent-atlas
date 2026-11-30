@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import type { AssistantPart, ChatBlock, ToolPart } from "../../src/client/modules/types.js";
 import { collectEstateConclusionMedia, collectEstateHouseIds, stripEstateHouseIds } from "../../src/client/modules/conclusion-media.js";
+import { isLoginGuidanceText, loginGuidanceForTool } from "../../src/client/modules/auth-guidance.js";
 import { DEFAULT_MAP_CONFIG, mapStaticImageUrl, mapTileUrl, projectMapPoint, resolveMapConfig } from "../../src/client/modules/map-provider.js";
 import { test } from "node:test";
 import { readClientCss, readClientFiles, readClientSource } from "../helpers/client-source.js";
@@ -18,6 +19,24 @@ import {
   lastAssistantBlock,
   mergeAdjacentAssistantBlocks,
 } from "../../src/client/modules/chat-flow.js";
+
+test("工具登录失败生成用户可执行的结论指引", () => {
+  const job = loginGuidanceForTool(
+    "job_collect",
+    JSON.stringify({ ok: false, needsLogin: ["boss", "zhilian"], nextAction: "完成扫码后重新采集" }),
+  );
+  assert.match(job ?? "", /设置 → 插件 → 求职岗位/);
+  assert.match(job ?? "", /BOSS直聘 \/ 智联招聘/);
+  assert.match(job ?? "", /完成扫码后重新采集/);
+  assert.equal(isLoginGuidanceText(job ?? ""), true);
+
+  const estate = loginGuidanceForTool(
+    "house_search",
+    JSON.stringify({ authRequired: true, error: "贝壳登录已失效" }),
+  );
+  assert.match(estate ?? "", /设置 → 插件 → 找房数据源/);
+  assert.equal(loginGuidanceForTool("calculator", JSON.stringify({ error: "除数为零" })), null);
+});
 
 test("消息块 key 按会话隔离，切换会话不复用 v-once DOM", () => {
   assert.equal(messageBlockKey("session-a", "assistant", 1), "session-a:assistant-1");
@@ -64,7 +83,7 @@ test("前端恢复流复用原助手块，审批内容样式允许任意长串�
   const app = await readClientSource();
   const css = await readClientCss();
   assert.match(app, /export async function runResume\(/);
-  assert.match(app, /remountAssistantParts\(ablock\)/);
+  assert.match(app, /remountAssistantParts\(ablock, sid\)/);
   assert.match(app, /mountTyping\(ablock\)/);
   assert.match(app, /isContinuationRecord\(rec\)/);
   assert.match(app, /ensureVisibleResult\(ablock, sid\)/);
@@ -88,8 +107,9 @@ test("审批完成后默认折叠为摘要行，仍可手动展开详情", async
 test("思考过程使用默认折叠的 details，点击摘要可手动展开", async () => {
   const app = await readClientSource();
   const css = await readClientCss();
-  assert.match(app, /case "reasoning": sealStreamingParts\(ablock, \["text"\]\); appendReasoning\(ablock, ev, visible\)/);
-  assert.match(app, /export function appendReasoning\(ablock: AssistantBlock, ev: \{ text\?: string; node\?: string \}, visible = true\): void/);
+  assert.match(app, /case "reasoning": sealStreamingParts\(ablock, \["text"\]\); appendReasoning\(ablock, ev, visible, sid\)/);
+  assert.match(app, /export function appendReasoning\(/);
+  assert.match(app, /sid: string \| null = state\.currentId/);
   assert.match(app, /document\.createElement\("details"\)/);
   assert.match(app, /h\("summary", \{ class: "thinking-summary" \}/);
   assert.doesNotMatch(app, /details\.open\s*=\s*true/, "思考内容不能默认展开");
@@ -158,6 +178,7 @@ test("房产地图与户型图进入最终结论表格，工具组保持折叠",
   assert.match(app, /conclusion-image-open/);
   assert.match(app, /conclusion-export-link/);
   assert.match(app, /conclusion-listing-link/);
+  assert.match(app, /body\.appendChild\(section\)/, "结论附件必须移到助手正文末尾");
   assert.doesNotMatch(app, /conclusion-vr-pending/);
   assert.doesNotMatch(app, /conclusion-vr-pending/);
   assert.match(app, /case "done":[\s\S]*refreshConclusionMedia/);

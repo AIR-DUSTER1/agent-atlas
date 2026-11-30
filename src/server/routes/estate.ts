@@ -53,7 +53,7 @@ export async function handleSaveBeikeKey(res: import("node:http").ServerResponse
     if (typeof body.apiKey !== "string" || !body.apiKey.trim()) {
       throw new Error("apiKey 不能为空：登录贝壳获取页面显示的完整凭证后粘贴");
     }
-    // beike auth --save：Key 只进 CLI 本地凭证，agentatlas 不落盘不回显
+    // Key 只写当前用户的 CLI 凭证文件，不进入配置，也不通过接口回显。
     const r = await saveBeikeKey(body.apiKey);
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     // 兼容旧前端读取 error 字段；新前端优先使用完整 message。

@@ -12,7 +12,7 @@
   <img alt="Hono" src="https://img.shields.io/badge/Hono-4.x-E36002">
   <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3.x-42B883">
   <img alt="Vite" src="https://img.shields.io/badge/Vite-6.x-646CFF">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.10.0--beta.4-F59E0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.10.0--beta.5-F59E0B">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-2EA043">
 </p>
 
@@ -108,16 +108,12 @@ npm run models
 
 ## 使用方式
 
-1. 点击 **新建对话**，选择通用、房产或求职 Agent。
-2. 在输入框附加项目文件、本地文件或远程文件夹，或使用 `@` 搜索项目文件。
-3. 根据任务风险切换会话权限：**只读 / 审批 / 自主 / 自动**。
-4. 长任务使用 `/goal <任务描述>` 进入连续执行模式。
-5. 鼠标移到消息上会显示纯图标复制按钮，可复制用户输入、AI 总结或压缩摘要；操作区与用量保持同一行，思考过程使用无边框箭头展开，流式阶段显示「思考中」状态，工具卡直接显示原始工具名。
-6. 打开左下角设置，管理模型、插件、子代理、记忆与个性化、技能、MCP 与使用统计。
-7. 房产 Agent 首次使用时，在「设置 → 插件 → 找房数据源」手动打开一次官方登录页；扫码成功后点页面 Key 右侧的「复制」，再点「从剪贴板读取」并保存。登录链接与 CLI 共用宿主真实提供的 `BEIKE_SOURCE`，未设置时回退 `workbuddy`；服务端会用官方 MCP `tools/list` 做业务校验。鉴权失败会展开登录卡并给出下一步说明，不会静默中断。贝壳目前会按调用方 User-Agent 限制部分 Key：WorkBuddy 签发的 Key 需在 WorkBuddy 内使用，不能直接拿到独立 agentatlas 复用。
-9. 求职 Agent 首次使用时，在「设置 → 插件 → 求职岗位」检查浏览器并登录 BOSS直聘 / 智联招聘 / 前程无忧 / 猎聘（采集前需确认岗位方向、城市、期望月薪与工作年限四项）。**采集前会自动做登录预检**：BOSS直聘与智联招聘未登录时直接中止并提示去登录，因为未登录时薪资会全部为空、排序不可信；确需先看大概可显式跳过预检。各平台登录方式不同——BOSS 扫码，智联只有手机号 + 短信验证码（页面上没有二维码）。
-10. 采集结果会先做相关性过滤与 JD 清洗再入库：讲师、售前、产品经理等非目标岗位即使命中关键词也会被剔除（**按目标方向自适应**，你搜「产品经理」时该词不再生效），所以任何职业方向都能用；JD 尾部的「去App 与BOSS随时沟通」「工作地址」「相似职位」等页面文案会被清掉，避免抄进招呼语。同义方向（Agent开发 / 智能体开发 / 大模型开发）归并为同一方向，只占一页 Excel。
-11. 交付的 Excel 含「招呼语」「职位描述」「岗位ID」列：职位描述是清洗后的 JD 全文（行高固定，文本完整保留），岗位ID 是招呼语回写的稳定定位键。招呼语闭环：先由 Agent 生成画像模板 `profile.md`（在求职数据目录，请补全真实经历与量化成果），再导出待写清单并逐条撰写 ≤200 字开场白，写回后进入 Excel 的「招呼语」列。导出时会自动合并同一公司在多个平台发布的重复岗位、有 JD 的排前面；写回时会检查「混入页面文案 / 敬语开头 / 写薪资期望 / 过短」四类质量问题并点名提示。招呼语与投递状态、备注一样在再次采集时增量保留，写回操作执行前会请求审批。
+1. 新建对话并选择 Agent；未选择项目时也可直接开始临时会话。
+2. 输入任务，可附加项目文件、本地文件或远程文件夹，也可用 `@` 搜索文件。
+3. 按风险选择权限：只读 / 审批 / 自主 / 自动；长任务可用 `/goal <任务描述>` 连续执行。
+4. 在左下角「设置」管理模型、插件、子代理、记忆与个性化、技能、MCP 和使用统计。
+5. 房产、求职等业务 Agent 提示登录时，按消息里的设置路径完成登录后回复「继续」；登录态按用户隔离。
+6. Browser Use 在独立会话中运行，后台任务会继续执行；切到对应会话即可恢复右侧浏览器画面。
 
 ### 房源 Excel 下载契约
 
@@ -230,6 +226,7 @@ DATABASE_ADMIN_URL=postgresql://agent:ADMIN_PASSWORD@postgres:5432/agentatlas
 - 模型供应商与 API Key 存在当前用户的 `user_settings.modelConfig`，Key 使用 `DATA_KEY` 加密；不同用户不会看到或修改彼此的供应商。
 - 子代理目录存在当前用户的 `user_settings.subagents`，普通用户可以管理自己的子代理、启停和路由名片，不会覆盖其他用户配置。
 - 求职平台登录态在 PostgreSQL 模式按用户隔离到 `job-data/.profile/u-*`，扫码登录不会串用其他账号的 Cookie。
+- 贝壳登录凭证在 PostgreSQL 模式按用户隔离到 `BEIKE_USER_HOME/u-*/.beike`，登录门禁、凭证校验和限流冷却也不会跨用户共享。
 - 插件、MCP、技能、备份和诊断配置仍是实例级配置，只允许管理员修改；非管理员不会看到用户管理入口。
 - 当前仍是单实例运行，SSE、限流和内存流锁尚未迁移到多实例。
 
@@ -264,9 +261,9 @@ DATABASE_ADMIN_URL=postgresql://agent:ADMIN_PASSWORD@postgres:5432/agentatlas
 | `JOB_DATA_DIR` | 求职数据根目录；本地留空为 `.setting/job-data`，容器默认 `/data/job-data` |
 | `JOB_BROWSER_HEADLESS` | 求职采集无头模式；显式 `1` / `0` 覆盖，Linux 无显示服务器时自动无头 |
 | `BEIKE_INSTALL_DIR` | 贝壳 CLI 自动安装目录；容器默认 `/data/tools/beike` |
-| `BEIKE_USER_HOME` | 贝壳 CLI 的 HOME；Key 保存到 `<HOME>/.beike/BEIKE_MCP_API_KEY`，容器默认 `/data/beike-home` |
+| `BEIKE_USER_HOME` | 贝壳 CLI 的 HOME 根目录；单用户保存到 `<HOME>/.beike/BEIKE_MCP_API_KEY`，PostgreSQL 多用户按用户使用 `<HOME>/u-*/.beike`，容器默认 `/data/beike-home` |
 | `BEIKE_CLI_PATH` | 可选；指定已授权、已挂载的官方 `beike` 二进制，优先级最高 |
-| `BEIKE_SOURCE` | 贝壳来源标识；登录链接与 CLI 调用保持一致，默认 `workbuddy` |
+| `BEIKE_SOURCE` | 贝壳来源标识；登录链接与 CLI 调用保持一致，由部署配置决定 |
 | `MAP_PROVIDER` | 结论地图提供方：`amap` / `tencent` / `baidu` / `osm` / `custom`，默认 `amap` |
 | `AMAP_WEB_SERVICE_KEY` | 高德 Web 服务 Key；仅服务端静态地图代理使用，不下发浏览器，失败自动回退原生瓦片 |
 | `TENCENT_MAP_KEY` | 腾讯位置服务 WebService Key；仅服务端静态图代理使用，按服务器出口 IP 设置白名单 |
@@ -332,15 +329,15 @@ curl -N -X POST http://127.0.0.1:3000/api/chat \
 
 ## 版本与发布
 
-当前为 `0.10.0-beta.4` 开发预览。`package.json.version` 是唯一产品版本源，前端、健康探针、诊断和镜像都使用自动生成的构建身份，不再手工维护日期版本。
+当前为 `0.10.0-beta.5` 开发预览。`package.json.version` 是唯一产品版本源，前端、健康探针、诊断和镜像都使用自动生成的构建身份，不再手工维护日期版本。
 
 ```text
-0.10.0-beta.4 · 构建标识由当前提交自动生成
+0.10.0-beta.5 · 构建标识由当前提交自动生成
 ```
 
 - 每次合并到 `main` 都必须提升版本：beta/rc 线路递增 `N`，alpha 不得直接进入 `main`。
 - `0.7.x` 是同一功能线的小功能点/修复；`0.x.0` 是新的大功能组，可能包含破坏性调整；`x.0.0` 才是正式主版本。
-- 当前阶段不创建 Git tag；达到发布条件后使用 `v0.10.0-beta.4` 形式。
+- 当前阶段不创建 Git tag；达到发布条件后使用 `v0.10.0-beta.5` 形式。
 - `/healthz`、`/readyz` 与 `/api/version` 会返回版本、渠道、提交和 buildId。
 - 生产镜像使用不可变 digest，不使用 `latest`。
 - 版本规则由 `npm run version:check` 与 `npm run version:main-guard` 执行；开发规范维护在 `.plans/development-docs/versioning.md`（不提交）。

@@ -9,7 +9,8 @@ import type { ToolPart } from "../modules/types.js";
 
 type ToolEnhancer = {
   match: (part: ToolPart) => boolean;
-  render: (part: ToolPart, card: HTMLElement) => void;
+  /** sid 是产生该工具的聊天会话；后台会话不得借增强器抢当前画面。 */
+  render: (part: ToolPart, card: HTMLElement, sid?: string | null) => void;
 };
 
 const enhancers: ToolEnhancer[] = [];
@@ -22,11 +23,11 @@ export function registerToolEnhancer(
 }
 
 /** 按注册顺序执行；单个增强失败不能阻止通用工具卡继续展示。 */
-export function renderToolEnhancers(part: ToolPart, card: HTMLElement): void {
+export function renderToolEnhancers(part: ToolPart, card: HTMLElement, sid?: string | null): void {
   for (const enhancer of enhancers) {
     if (!enhancer.match(part)) continue;
     try {
-      enhancer.render(part, card);
+      enhancer.render(part, card, sid);
     } catch {
       // 专属展示只是增强，失败时保留通用参数/结果区
     }

@@ -15,12 +15,22 @@ import { Button } from "antdv-next";
 import AntdvProvider from "../../ui/antdv-provider.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useBrowserDockStore } from "../../stores/browser/browser-dock.js";
+import { state } from "../../core/state.js";
 
 const store = useBrowserDockStore();
 const screenReady = ref(false);
 
 const snapshot = computed(() => store.snapshot);
-const visible = computed(() => store.visible);
+// 这是跨会话渲染的最后一道防线：即使后台事件误把快照推上来，只要 owner
+// 不是当前聊天会话，面板也必须保持隐藏。
+const visible = computed(() => {
+  if (!store.visible) return false;
+  const owner = snapshot.value?.ownerSessionId;
+  if (!owner) return true;
+  if (owner === state.currentId) return true;
+  const current = state.sessions.find((item) => item.id === state.currentId);
+  return Boolean(current?.threadId && current.threadId === owner);
+});
 const title = computed(() => snapshot.value?.title ?? "等待网页");
 const url = computed(() => snapshot.value?.url ?? "about:blank");
 const stateText = computed(() => snapshot.value?.stateText ?? "未连接");

@@ -159,7 +159,7 @@ test("设置页领域下拉提供 job 选项，且提交时不被静默丢弃", 
 
 test("工具卡在等审批时显示「待审批」而不是「运行中」", async () => {
   const events = await readFile(join(SRC, "client", "stream", "events.ts"), "utf8");
-  assert.match(events, /markAwaitingApproval\(ablock, payload\.toolName, true\)/);
+  assert.match(events, /markAwaitingApproval\(ablock, payload\.toolName, true, sid\)/);
   const parts = await readFile(join(SRC, "client", "render", "parts.ts"), "utf8");
   assert.match(parts, /part\.awaitingApproval/);
   assert.match(parts, /待审批/);
