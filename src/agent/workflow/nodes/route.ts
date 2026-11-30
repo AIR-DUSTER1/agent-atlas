@@ -28,6 +28,7 @@ export function createRouteNode(runtime: WorkflowRuntime) {
       text: userText,
       sessionKind: runtime.profile.id === "estate" ? "estate" : "agent",
       handoffCount: state.handoffCount,
+      ...(runtime.options.userId ? { userId: runtime.options.userId } : {}),
       exclude: state.routeHistory,
       signal: nodeConfig?.signal,
     });

@@ -1,8 +1,9 @@
 /**
  * subagent-settings.ts — 子代理配置持久化与设置页 API 数据边界
  * ============================================================
- * .web-config.json 的 subagents 是唯一落盘位置。本模块负责：
- *  - 启动时读取并兼容字段缺失；
+ * 文件后端落 .web-config.json；PostgreSQL 后端落当前用户的
+ * user_settings.subagents。本模块负责：
+ *  - 启动时读取旧全局配置，并在首个管理员请求时迁移到其用户作用域；
  *  - 串行化新增 / 编辑 / 启停 / 删除，写盘成功后才替换内存状态；
  *  - 校验名称、说明与模型引用；
  *  - 返回不含密钥的设置页快照，并标记固定模型是否仍可用。
@@ -10,14 +11,18 @@
 import { randomUUID } from "node:crypto";
 import { mergeConfig, readConfig } from "./config-store.js";
 import { writeAudit } from "./audit.js";
+import { isPostgresBackend, withUserTransaction } from "./persistence/postgres.js";
+import { currentUserContext, userContextOrLocal } from "./middleware/user-context.js";
 import { resolveModelRuntime, type SubagentModelSelection } from "../model-runtime.js";
 import { isAgentProfileId, type AgentProfileId } from "../agent/profile.js";
 import type { SubagentRouting } from "../routing/types.js";
 import {
   cloneSubagent,
   cloneSubagents,
+  configureSubagentUserIsolation,
   DEFAULT_SUBAGENTS,
   getSubagentSnapshot,
+  hasSubagentStateForUser,
   replaceSubagentStateForServer,
   type SubagentConfig,
 } from "../subagent-state.js";
@@ -42,6 +47,64 @@ export interface SubagentSettingsSnapshot {
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
+const userLoads = new Map<string, Promise<void>>();
+
+function scopedUserId(userId?: string): string {
+  return userId ?? currentUserContext()?.userId ?? userContextOrLocal().userId;
+}
+
+async function persistScopedSubagents(next: readonly SubagentConfig[], userId?: string): Promise<void> {
+  if (!isPostgresBackend()) {
+    await mergeConfig({ subagents: next });
+    return;
+  }
+  const key = scopedUserId(userId);
+  const body = JSON.stringify({ subagents: next });
+  await withUserTransaction(key, async (client) => {
+    await client.query(
+      `INSERT INTO user_settings(user_id, settings, updated_at)
+       VALUES ($1, jsonb_build_object('subagents', ($2::jsonb)->'subagents'), now())
+       ON CONFLICT (user_id) DO UPDATE SET
+         settings = jsonb_set(user_settings.settings, '{subagents}', ($2::jsonb)->'subagents', true),
+         updated_at = now()`,
+      [key, body],
+    );
+  });
+}
+
+/** 请求进入图之前加载当前用户的子代理目录；读取失败不回退管理员配置。 */
+export async function ensureSubagentSettingsLoaded(
+  userId?: string,
+  role?: "admin" | "member",
+): Promise<void> {
+  configureSubagentUserIsolation(isPostgresBackend());
+  if (!isPostgresBackend()) return;
+  const key = scopedUserId(userId);
+  if (hasSubagentStateForUser(key)) return;
+  const pending = userLoads.get(key);
+  if (pending) return pending;
+
+  const load = (async () => {
+    const row = await withUserTransaction(key, (client) => client.query<{ subagents: unknown }>(
+      "SELECT settings->'subagents' AS subagents FROM user_settings WHERE user_id = $1",
+      [key],
+    ));
+    const stored = row.rows[0]?.subagents;
+    let next: SubagentConfig[];
+    if (Array.isArray(stored)) {
+      next = normalizeSaved(stored);
+    } else {
+      const effectiveRole = role ?? currentUserContext()?.role ?? "member";
+      next = effectiveRole === "admin" ? getSubagentSnapshot() : cloneSubagents(DEFAULT_SUBAGENTS);
+      await persistScopedSubagents(next, key);
+    }
+    replaceSubagentStateForServer(next, key);
+  })().finally(() => {
+    userLoads.delete(key);
+  });
+  userLoads.set(key, load);
+  await load;
+}
 
 function text(value: unknown, field: string, max: number): string {
   if (typeof value !== "string") throw new Error(`${field}必须是字符串`);
@@ -177,11 +240,13 @@ function normalizeSaved(raw: unknown): SubagentConfig[] {
 
 export async function loadSubagentSettings(): Promise<void> {
   const stored = await readConfig();
+  configureSubagentUserIsolation(isPostgresBackend());
+  // PostgreSQL 模式这里保留旧全局配置，供第一个管理员用户首次登录时迁移。
   replaceSubagentStateForServer(normalizeSaved(stored.subagents));
 }
 
-function publicAgent(agent: SubagentConfig): PublicSubagent {
-  const runtime = resolveModelRuntime(agent.model);
+function publicAgent(agent: SubagentConfig, userId?: string): PublicSubagent {
+  const runtime = resolveModelRuntime(agent.model, userId);
   return {
     ...cloneSubagent(agent),
     modelLabel: runtime?.label ?? (agent.model.mode === "fixed" ? "固定模型不可用" : "当前主对话模型"),
@@ -195,13 +260,13 @@ function isRoutable(routing: SubagentRouting): boolean {
   return routing.keywords.length > 0 || Boolean(routing.category);
 }
 
-export function getSubagentSettings(): SubagentSettingsSnapshot {
-  return { agents: getSubagentSnapshot().map(publicAgent) };
+export function getSubagentSettings(userId?: string): SubagentSettingsSnapshot {
+  return { agents: getSubagentSnapshot(userId).map((agent) => publicAgent(agent, userId)) };
 }
 
-function validateModel(model: SubagentModelSelection): SubagentModelSelection {
+function validateModel(model: SubagentModelSelection, userId?: string): SubagentModelSelection {
   if (model.mode === "fixed") {
-    if (!resolveModelRuntime(model)) {
+    if (!resolveModelRuntime(model, userId)) {
       throw new Error("所选供应商或模型不存在，请重新选择");
     }
     return { mode: "fixed", providerId: model.providerId, modelId: model.modelId };
@@ -209,10 +274,10 @@ function validateModel(model: SubagentModelSelection): SubagentModelSelection {
   return { mode: "inherit" };
 }
 
-function enqueue(run: () => Promise<void>): Promise<SubagentSettingsSnapshot> {
+function enqueue(run: () => Promise<void>, userId?: string): Promise<SubagentSettingsSnapshot> {
   const task = writeQueue.then(run);
   writeQueue = task.catch(() => {});
-  return task.then(() => getSubagentSettings());
+  return task.then(() => getSubagentSettings(userId));
 }
 
 export function createSubagent(input: {
@@ -222,6 +287,7 @@ export function createSubagent(input: {
   model?: unknown;
   routing?: unknown;
 }): Promise<SubagentSettingsSnapshot> {
+  const userId = isPostgresBackend() ? scopedUserId() : undefined;
   return enqueue(async () => {
     if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
     const now = Date.now();
@@ -230,19 +296,19 @@ export function createSubagent(input: {
       name: text(input.name, "名称", 60),
       description: text(input.description, "用途说明", 500),
       enabled: input.enabled !== false,
-      model: validateModel(parseModelInput(input.model)),
+      model: validateModel(parseModelInput(input.model), userId),
       routing: parseRoutingInput(input.routing),
       builtIn: false,
       createdAt: now,
       updatedAt: now,
     };
-    const current = getSubagentSnapshot();
+    const current = getSubagentSnapshot(userId);
     if (current.some((item) => item.name === agent.name)) throw new Error(`子代理名称「${agent.name}」已存在`);
     const next = [...current, agent];
-    await mergeConfig({ subagents: next });
-    replaceSubagentStateForServer(next);
+    await persistScopedSubagents(next, userId);
+    replaceSubagentStateForServer(next, userId);
     writeAudit("subagent.created", { id: agent.id, name: agent.name, model: agent.model });
-  });
+  }, userId);
 }
 
 export function updateSubagent(
@@ -255,8 +321,9 @@ export function updateSubagent(
     routing?: unknown;
   },
 ): Promise<SubagentSettingsSnapshot> {
+  const userId = isPostgresBackend() ? scopedUserId() : undefined;
   return enqueue(async () => {
-    const current = getSubagentSnapshot();
+    const current = getSubagentSnapshot(userId);
     const index = current.findIndex((item) => item.id === id);
     if (index < 0) throw new Error("子代理不存在或已被删除");
     const before = current[index]!;
@@ -265,7 +332,7 @@ export function updateSubagent(
       ...(input.name !== undefined ? { name: text(input.name, "名称", 60) } : {}),
       ...(input.description !== undefined ? { description: text(input.description, "用途说明", 500) } : {}),
       ...(input.enabled !== undefined ? { enabled: input.enabled === true } : {}),
-      ...(input.model !== undefined ? { model: validateModel(parseModelInput(input.model)) } : {}),
+      ...(input.model !== undefined ? { model: validateModel(parseModelInput(input.model), userId) } : {}),
       ...(input.routing !== undefined ? { routing: parseRoutingInput(input.routing) } : {}),
       updatedAt: Date.now(),
     };
@@ -274,19 +341,20 @@ export function updateSubagent(
     }
     const next = [...current];
     next[index] = nextAgent;
-    await mergeConfig({ subagents: next });
-    replaceSubagentStateForServer(next);
+    await persistScopedSubagents(next, userId);
+    replaceSubagentStateForServer(next, userId);
     writeAudit("subagent.updated", { id, enabled: nextAgent.enabled, model: nextAgent.model });
-  });
+  }, userId);
 }
 
 export function deleteSubagent(id: string): Promise<SubagentSettingsSnapshot> {
+  const userId = isPostgresBackend() ? scopedUserId() : undefined;
   return enqueue(async () => {
-    const current = getSubagentSnapshot();
+    const current = getSubagentSnapshot(userId);
     if (!current.some((item) => item.id === id)) throw new Error("子代理不存在或已被删除");
     const next = current.filter((item) => item.id !== id);
-    await mergeConfig({ subagents: next });
-    replaceSubagentStateForServer(next);
+    await persistScopedSubagents(next, userId);
+    replaceSubagentStateForServer(next, userId);
     writeAudit("subagent.deleted", { id });
-  });
+  }, userId);
 }

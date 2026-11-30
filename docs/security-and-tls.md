@@ -10,7 +10,7 @@
 | Cookie | 会话与设备 Cookie 均为 `HttpOnly`、`SameSite=Strict`；生产强制 `Secure` |
 | 会话 | HMAC-SHA256、进程 boot nonce、可注销、过期失效；会话按设备归属隔离 |
 | 失败限流 | IP 5 次 / 15 分钟，全局 100 次 / 15 分钟 |
-| 密钥落盘 | 供应商 API Key、MCP env 等使用 AES-256-GCM |
+| 密钥落盘 | 文件配置与 PostgreSQL `user_settings` 中的供应商 API Key、MCP env 等使用 AES-256-GCM |
 | CSRF | 变更请求校验 Origin / `Sec-Fetch-Site` |
 | CSP | 禁止任意 inline script，内联脚本使用 SHA-256 allowlist |
 | 路径 | 文件接口先 resolve，再做授权根与真实路径边界校验 |
@@ -132,8 +132,9 @@ scrape_configs:
 ## 7. 数据边界
 
 - `.env`、`production.env`、`.web-config.json`、`.setting/`、`data/` 不得进入 Git 或镜像。
+- 求职平台登录态是第三方 Cookie 数据；PostgreSQL 模式按 userId 放在 `.profile/u-*`，目录权限应与 `/data` 同等级保护。
 - 生产数据卷权限建议 `0700` 目录、`0600` 敏感文件（以宿主操作系统能力为准）。
-- 备份文件仍含加密后的供应商 Key；备份本身仍按敏感文件管理。
+- 文件配置、PostgreSQL `user_settings` 备份仍含加密后的供应商 Key；备份本身仍按敏感数据管理。
 - `DATA_KEY` 不属于备份目录，需单独保存在密码管理器或 KMS。
 - 浏览器只通过 HTTPS；在纯 HTTP 下生产 Cookie 不会被发送，登录表现为“成功后仍回到登录框”。
 

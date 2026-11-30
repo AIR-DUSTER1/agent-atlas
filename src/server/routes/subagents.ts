@@ -23,6 +23,8 @@ import {
   updateSubagent,
 } from "../subagent-settings.js";
 import { bumpConfigVersion } from "../sessions.js";
+import { currentUserContext } from "../middleware/user-context.js";
+import { isPostgresBackend } from "../persistence/postgres.js";
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
@@ -30,7 +32,13 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 }
 
 export function handleListSubagents(res: ServerResponse): void {
-  sendJson(res, 200, getSubagentSettings());
+  const userId = isPostgresBackend() ? currentUserContext()?.userId : undefined;
+  sendJson(res, 200, getSubagentSettings(userId));
+}
+
+/** 子代理目录属于当前用户；只重建该用户的会话图。 */
+function bumpCurrentUserConfigVersion(): void {
+  bumpConfigVersion(isPostgresBackend() ? currentUserContext()?.userId : undefined);
 }
 
 export async function handleCreateSubagent(
@@ -40,7 +48,7 @@ export async function handleCreateSubagent(
   try {
     const body = parsedJsonOf(req)! as Record<string, unknown>;
     const snapshot = await createSubagent(body);
-    bumpConfigVersion();
+    bumpCurrentUserConfigVersion();
     sendJson(res, 200, snapshot);
   } catch (err) {
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -58,7 +66,7 @@ export async function handleUpdateSubagent(
       throw new Error("enabled 必须是布尔值");
     }
     const snapshot = await updateSubagent(id, body);
-    bumpConfigVersion();
+    bumpCurrentUserConfigVersion();
     sendJson(res, 200, snapshot);
   } catch (err) {
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
@@ -71,7 +79,7 @@ export async function handleDeleteSubagent(
 ): Promise<void> {
   try {
     const snapshot = await deleteSubagent(id);
-    bumpConfigVersion();
+    bumpCurrentUserConfigVersion();
     sendJson(res, 200, snapshot);
   } catch (err) {
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

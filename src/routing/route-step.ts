@@ -38,6 +38,8 @@ export interface RouteStepInput {
   backendOverride?: DecisionBackend | null;
   /** 测试注入：覆盖配置 */
   settingsOverride?: RoutingSettings;
+  /** 当前用户；PostgreSQL 模式下子代理候选按用户隔离。 */
+  userId?: string;
 }
 
 export interface RouteStepResult {
@@ -75,7 +77,7 @@ export async function runRouteStep(input: RouteStepInput): Promise<RouteStepResu
     };
   }
 
-  const candidates = buildRoutingCandidates(getEnabledSubagents(), input.exclude ?? []);
+  const candidates = buildRoutingCandidates(getEnabledSubagents(input.userId), input.exclude ?? []);
   if (!candidates.length) {
     return {
       decision: fallbackDecision(

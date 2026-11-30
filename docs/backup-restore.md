@@ -6,7 +6,7 @@
 
 | 文件/目录 | 是否备份 | 说明 |
 |---|---|---|
-| `web-config.json` | 是 | 供应商、模型、插件配置；敏感字段为密文 |
+| `web-config.json` | 是 | 文件后端供应商/模型，以及插件等实例配置；敏感字段为密文。PostgreSQL 模式的用户供应商在数据库中 |
 | `sessions.ndjson` | 是 | 会话与逐轮 usage / 审批记录 |
 | `checkpoints.ndjson` | 是 | LangGraph 多轮记忆 |
 | `memory-store/` | 是 | 跨会话长期记忆 v3（scope manifest、事件日志、快照、向量索引） |
@@ -110,7 +110,7 @@ docker compose --env-file production.env -f docker-compose.production.yml \
 - `/readyz` 为 200；
 - 旧会话列表和 transcript 可读；
 - 多轮记忆可继续；长期记忆设置页能看到正确的 scope、active 与历史条数；v1 备份首次加载会自动升级；
-- 配置供应商与模型正确；
+- 文件后端供应商与模型正确；PostgreSQL 模式下核对每个用户的 `user_settings.modelConfig` 与加密 Key；
 - 审计追加没有断档；
 - 新写入后再创建一份备份。
 

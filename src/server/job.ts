@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { readConfig, mergeConfig } from "./config-store.js";
 import { writeJobHtmlReport } from "./job-html.js";
 import { writeJobWorkbook } from "./job-workbook.js";
-import { collectNativeJobs, enrichNativeJobs, getJobBrowserInfo, loginNativeJob } from "./job-browser.js";
+import { collectNativeJobs, currentJobBrowserProfileDir, enrichNativeJobs, getJobBrowserInfo, loginNativeJob } from "./job-browser.js";
 import { diagnoseNativeJobSites, type JobDiagnosisResult } from "./job-diagnose.js";
 import { JOB_VERDICT_LABEL } from "./job-health.js";
 import {
@@ -112,7 +112,7 @@ export async function getJobPublic(): Promise<JobStatus> {
   const manifest = await readManifest().catch(() => null);
   let profilePresent = false;
   try {
-    profilePresent = (await fsp.readdir(join(dataDir, ".profile"))).length > 0;
+    profilePresent = (await fsp.readdir(currentJobBrowserProfileDir(dataDir))).length > 0;
   } catch { /* 首次使用尚无登录态 */ }
   return {
     installed: browser.available,

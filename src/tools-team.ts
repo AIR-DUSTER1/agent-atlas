@@ -37,8 +37,8 @@ const SUBAGENT_SYSTEM_RULES = [
   "  并在结果末尾用「【超出范围】」小节说明缺什么、建议交给谁。",
 ].join("\n");
 
-function buildAgentCatalogText(): string {
-  const agents = getEnabledSubagents();
+function buildAgentCatalogText(userId?: string): string {
+  const agents = getEnabledSubagents(userId);
   if (!agents.length) return "（当前没有启用的子代理）";
   return agents
     .map((agent) => `- ${agent.id}: ${agent.name} — ${agent.description}`)
@@ -145,6 +145,8 @@ export async function dispatchToAgent(request: DispatchRequest): Promise<Subagen
 
 
 export interface TeamToolFactoryOptions {
+  /** 当前用户；PostgreSQL 模式下子代理目录按用户隔离。 */
+  userId?: string;
   /** 单测可注入假执行器；生产省略，固定走 runSubagent。 */
   run?: (profile: AgentProfile, task: string, options: SubagentRunOptions) => Promise<SubagentResult>;
   /** 父图建图时冻结的主对话模型；inherit 必须继承这份快照而不是可变全局状态。 */
@@ -159,17 +161,17 @@ export function createTeamTools(
   catalog: readonly DelegableToolEntry[],
   options: TeamToolFactoryOptions = {},
 ) {
-  const agents = getEnabledSubagents();
+  const agents = getEnabledSubagents(options.userId);
   if (!agents.length) return [];
 
-  const agentCatalog = buildAgentCatalogText();
+  const agentCatalog = buildAgentCatalogText(options.userId);
   const toolCatalog = buildToolCatalogText(catalog);
   const agentIds = agents.map((agent) => agent.id);
   const toolNames = catalog.map((entry) => entry.tool.name);
 
   return [tool(
     async (input, config?: RunnableConfig) => {
-      const agent = findSubagent(input.agent);
+      const agent = findSubagent(input.agent, options.userId);
       if (!agent || !agent.enabled) {
         return `委派失败：子代理「${input.agent}」不存在或已停用。可用子代理：${agentIds.join("、")}。`;
       }
@@ -179,7 +181,7 @@ export function createTeamTools(
 
       const modelRuntime = agent.model.mode === "inherit" && options.parentModelRuntime
         ? options.parentModelRuntime
-        : resolveModelRuntime(agent.model);
+        : resolveModelRuntime(agent.model, options.userId);
       if (!modelRuntime) {
         return agent.model.mode === "fixed"
           ? `委派失败：子代理「${agent.name}」固定的供应商/模型已不存在，请到「设置 → 子代理」修正。`

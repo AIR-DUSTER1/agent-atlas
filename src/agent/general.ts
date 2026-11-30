@@ -100,12 +100,16 @@ function assembleProfile(input: {
   prompt: string;
   displayName?: string;
   parentModelRuntime?: ModelRuntimeConfig;
+  userId?: string;
 }): AgentProfile {
   const catalog = buildDelegationCatalog({
     parentTools: input.activeTools,
     parentApprovals: input.approvals,
   });
-  const teamTools = createTeamTools(catalog, { parentModelRuntime: input.parentModelRuntime });
+  const teamTools = createTeamTools(catalog, {
+    parentModelRuntime: input.parentModelRuntime,
+    userId: input.userId,
+  });
   const tools = [...input.activeTools, ...teamTools];
   const approvals = boundApprovals(
     { ...input.approvals, delegate_agent: generalApprovals.delegate_agent },
@@ -153,18 +157,19 @@ export const generalProfile: AgentProfile = assembleProfile({
 });
 
 /** 当前插件状态对应的通用 Profile。 */
-export function generalProfileWithPlugins(parentModelRuntime?: ModelRuntimeConfig): AgentProfile {
+export function generalProfileWithPlugins(parentModelRuntime?: ModelRuntimeConfig, userId?: string): AgentProfile {
   return assembleProfile({
     activeTools: [...baseTools, ...activePluginTools()],
     approvals: generalApprovals,
     prompt: promptForPlugins(),
     parentModelRuntime,
+    userId,
   });
 }
 
 /** 内置工具 + 已注入 MCP 工具；外部工具也可被主 Agent 分配给子代理。 */
-export function generalProfileWithExternal(parentModelRuntime?: ModelRuntimeConfig): AgentProfile {
-  if (!externalTools.length) return generalProfileWithPlugins(parentModelRuntime);
+export function generalProfileWithExternal(parentModelRuntime?: ModelRuntimeConfig, userId?: string): AgentProfile {
+  if (!externalTools.length) return generalProfileWithPlugins(parentModelRuntime, userId);
   const baseToolsWithExternal = [...baseTools, ...activePluginTools()];
   const names = new Set(baseToolsWithExternal.map((item) => item.name));
   for (const item of externalTools) {
@@ -177,9 +182,10 @@ export function generalProfileWithExternal(parentModelRuntime?: ModelRuntimeConf
     approvals: { ...generalApprovals, ...externalApprovals },
     prompt: promptForPlugins(),
     parentModelRuntime,
+    userId,
   });
 }
 
 export function createAgentGraph(sessionId?: string, modelRuntime?: ModelRuntimeConfig, userId?: string) {
-  return createWorkflowGraph(generalProfileWithExternal(modelRuntime), undefined, { sessionId, modelRuntime, userId });
+  return createWorkflowGraph(generalProfileWithExternal(modelRuntime, userId), undefined, { sessionId, modelRuntime, userId });
 }

@@ -14,7 +14,7 @@ import { config } from "../config.js";
 import { PRODUCT_NAME } from "../product.js";
 import { bumpConfigVersion, restoreSessions } from "./sessions.js";
 import { loadTraceSettings } from "./trace-settings.js";
-import { loadSettings, refreshModelInfo } from "./settings.js";
+import { hasConfiguredModelProvider, loadSettings, refreshModelInfo } from "./settings.js";
 import { ensureProjectsLoaded, loadProjects } from "./projects.js";
 import { loadExternalAgents } from "./external.js";
 import { loadRag } from "./rag.js";
@@ -162,7 +162,7 @@ try {
   await loadTraceSettings();
   await loadSubagentSettings();
   await assertProductionRuntimeReady({
-    apiKey: config.apiKey,
+    apiKey: hasConfiguredModelProvider() ? "configured" : "",
     dataFiles: [SETTINGS_FILE, journalPath(), checkpointFilePath(), memoryStoreDir(), auditFilePath()],
   });
   await loadProjects();
@@ -293,14 +293,18 @@ server.on("error", (err: NodeJS.ErrnoException) => {
 
 startProcessMetrics();
 server.listen(PORT, HOST, async () => {
-  const mode = config.apiKey ? "真实模型" : "模拟模式（未配置 API_KEY）";
+  const perUserModels = isPostgresBackend();
+  const mode = perUserModels
+    ? "PostgreSQL 多用户（模型供应商按用户隔离）"
+    : config.apiKey ? "真实模型" : "模拟模式（未配置 API_KEY）";
   const displayHost = HOST === "0.0.0.0" || HOST === "::" ? "localhost" : HOST;
   log("info", "server_start", {
     host: HOST,
     port: PORT,
     authEnabled: AUTH_ENABLED,
-    mockMode: !config.apiKey,
-    model: config.model,
+    mockMode: perUserModels ? undefined : !config.apiKey,
+    modelScope: perUserModels ? "per-user" : "instance",
+    model: perUserModels ? "per-user" : config.model,
     version: BUILD_INFO.version,
     channel: BUILD_INFO.channel,
     commit: BUILD_INFO.commit,

@@ -10,6 +10,8 @@
  *    组件只负责「切到哪个分区」这件事。
  */
 import { defineStore } from "pinia";
+import { api } from "../../core/api.js";
+import { canAccessSettingsView, type SettingsAccess } from "./settings-access.js";
 import "../pinia.js";
 
 export type SettingsView =
@@ -27,9 +29,8 @@ export interface SettingsNavItem {
   icon: string;
   title: string;
   description: string;
-  /** 默认隐藏（用户管理：pg 且非 admin 时隐藏；file 模式可见）。 */
-  hiddenByDefault?: boolean;
 }
+
 
 /** 导航清单：与 settings.html 静态版逐字对齐（组顺序 / 文案 / 图标）。 */
 export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
@@ -58,7 +59,7 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     id: "system",
     title: "系统",
     items: [
-      { view: "users", icon: "User", title: "用户管理", description: "多用户账号、密码与访问令牌", hiddenByDefault: true },
+      { view: "users", icon: "User", title: "用户管理", description: "多用户账号、密码与访问令牌" },
     ],
   },
   {
@@ -73,23 +74,32 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
 export const SETTINGS_VIEWS: SettingsView[] = SETTINGS_NAV_GROUPS.flatMap((group) =>
   group.items.map((item) => item.view));
 
+let accessRequest: Promise<void> | null = null;
+
 export const useSettingsStore = defineStore("settings", {
   state: () => ({
     /** 当前分区（默认 models）。 */
     current: "models" as SettingsView,
     search: "",
-    /** 被动态隐藏的分区（users 对非 admin）。 */
+    /** 认证形态与角色。unknown 阶段按最小权限处理，用户管理先隐藏。 */
+    access: "unknown" as SettingsAccess,
+    /** 被动态隐藏的分区。 */
     hiddenViews: [] as SettingsView[],
   }),
   getters: {
+    canViewUsers(): boolean {
+      return canAccessSettingsView("users", this.access);
+    },
     /** 搜索过滤后的导航组（空组自动隐藏，命中项加 search-hit）。 */
     filteredGroups(): Array<SettingsNavGroup & { items: Array<SettingsNavItem & { hit: boolean }> }> {
       const term = this.search.trim().toLowerCase();
       return SETTINGS_NAV_GROUPS
-        .filter((group) => !group.items.every((item) => this.hiddenViews.includes(item.view)))
+        .filter((group) => !group.items.every((item) =>
+          this.hiddenViews.includes(item.view) || !canAccessSettingsView(item.view, this.access)))
         .map((group) => {
           const items = group.items
             .filter((item) => !this.hiddenViews.includes(item.view))
+            .filter((item) => canAccessSettingsView(item.view, this.access))
             .filter((item) => !term || `${item.title}${item.description}`.toLowerCase().includes(term))
             .map((item) => ({ ...item, hit: Boolean(term) }));
           return { ...group, items };
@@ -98,8 +108,25 @@ export const useSettingsStore = defineStore("settings", {
     },
   },
   actions: {
+    async loadAccess(): Promise<void> {
+      if (this.access !== "unknown") return;
+      if (!accessRequest) {
+        accessRequest = api<{ backend?: string; role?: string }>("/api/auth/me")
+          .then((me) => {
+            this.access = me.backend === "file"
+              ? "file"
+              : me.role === "admin" ? "postgres-admin" : "postgres-member";
+          })
+          .catch(() => {
+            // 认证探测失败时保持 unknown，按最小权限隐藏用户管理。
+          })
+          .finally(() => { accessRequest = null; });
+      }
+      await accessRequest;
+    },
     show(view: string): SettingsView {
-      const next = (SETTINGS_VIEWS as string[]).includes(view) ? view as SettingsView : "models";
+      let next = (SETTINGS_VIEWS as string[]).includes(view) ? view as SettingsView : "models";
+      if (!canAccessSettingsView(next, this.access)) next = "models";
       this.current = next;
       return next;
     },

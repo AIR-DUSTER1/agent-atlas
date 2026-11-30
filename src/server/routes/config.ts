@@ -34,10 +34,12 @@ import { config } from "../../config.js";
 import {
   listProviders, getActiveId, getActiveModelId, addProvider, updateProvider, deleteProvider,
   activate, addModel, updateModel, deleteModel, setReasoning, listDialects, getReasoningState,
-  maskKey, fetchGatewayModelList, getContextWindowForActive, getActiveModelLabel, refreshModelInfo,
-  DEFAULT_CONTEXT_WINDOW,
+  fetchGatewayModelList, getContextWindowForActive, getActiveModelLabel, getActiveProviderStatus,
+  hasActiveModelKey, refreshModelInfo, DEFAULT_CONTEXT_WINDOW,
 } from "../settings.js";
 import { bumpConfigVersion } from "../sessions.js";
+import { currentUserContext } from "../middleware/user-context.js";
+import { isPostgresBackend } from "../persistence/postgres.js";
 import { DEMOS } from "../sessions.js";
 import { writeAudit } from "../audit.js";
 import { createContextWindowBudget } from "../../context-window.js";
@@ -47,17 +49,24 @@ function auditConfig(action: string, detail: Record<string, unknown> = {}): void
   writeAudit(`config.${action}`, detail);
 }
 
+/** 模型配置属于当前用户；只让该用户的会话图重建，不干扰其他用户。 */
+function bumpCurrentUserConfigVersion(): void {
+  // 文件后端只有一份全局供应商，任何设备切换都必须让共享配置版本前进。
+  bumpConfigVersion(isPostgresBackend() ? currentUserContext()?.userId : undefined);
+}
+
 /** GET /api/config —— 模型/模式元信息（前端顶栏与设置页的状态源） */
 export async function handleGetApiConfig(res: import("node:http").ServerResponse): Promise<void> {
+  const active = getActiveProviderStatus();
   res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify({
-    mock: !config.apiKey,
+    mock: !active.hasKey,
     // 没有启用供应商时不要回传 .env 的模型默认值，避免前端伪造“默认供应商”。
     model: getActiveModelLabel(),
-    baseURL: getActiveId() ? config.baseURL : "",
-    protocol: config.protocol,
-    hasKey: Boolean(config.apiKey),
-    keyMasked: maskKey(config.apiKey),
+    baseURL: getActiveId() ? active.baseURL : "",
+    protocol: active.protocol,
+    hasKey: active.hasKey,
+    keyMasked: active.keyMasked,
     providers: listProviders(),
     activeProviderId: getActiveId(),
     activeModelId: getActiveModelId(),
@@ -77,12 +86,12 @@ export async function handleAddProvider(res: import("node:http").ServerResponse,
   try {
     const { provider, activeChanged } = await addProvider(body);
     if (activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("provider.added", { providerId: provider.id, activeChanged });
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: true, provider, activeChanged, mock: !config.apiKey }));
+    res.end(JSON.stringify({ ok: true, provider, activeChanged, mock: !hasActiveModelKey() }));
   } catch (err) {
     respondBadRequest(res, req, err);
   }
@@ -94,7 +103,7 @@ export async function handleAddModel(res: import("node:http").ServerResponse, re
   try {
     const r = await addModel(providerId, body);
     if (r.activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("model.added", { providerId, modelId: r.model.id, created: r.created, activeChanged: r.activeChanged });
@@ -111,7 +120,7 @@ export async function handleUpdateModel(res: import("node:http").ServerResponse,
   try {
     const r = await updateModel(providerId, modelId, body);
     if (r.activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("model.updated", { providerId, modelId, activeChanged: r.activeChanged });
@@ -127,7 +136,7 @@ export async function handleDeleteModel(res: import("node:http").ServerResponse,
   try {
     const r = await deleteModel(providerId, modelId);
     if (r.activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("model.deleted", { providerId, modelId, activeChanged: r.activeChanged });
@@ -143,7 +152,7 @@ export async function handleSetReasoning(res: import("node:http").ServerResponse
   const body = parsedJsonOf(req)!;
   try {
     const r = await setReasoning(body);
-    if (r.activeChanged) bumpConfigVersion();
+    if (r.activeChanged) bumpCurrentUserConfigVersion();
     auditConfig("reasoning.updated", { providerId: r.providerId, modelId: r.modelId, label: r.reasoningLabel });
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ ok: true, ...r, reasoning: getReasoningState() }));
@@ -158,12 +167,12 @@ export async function handleUpdateProvider(res: import("node:http").ServerRespon
   try {
     const { activeChanged } = await updateProvider(providerId, body);
     if (activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("provider.updated", { providerId, activeChanged });
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: true, activeChanged, mock: !config.apiKey, model: config.model, baseURL: config.baseURL }));
+    res.end(JSON.stringify({ ok: true, activeChanged, mock: !hasActiveModelKey(), model: getActiveModelLabel(), baseURL: getActiveProviderStatus().baseURL }));
   } catch (err) {
     respondBadRequest(res, req, err);
   }
@@ -174,12 +183,12 @@ export async function handleDeleteProvider(res: import("node:http").ServerRespon
   try {
     const { activeChanged } = await deleteProvider(providerId);
     if (activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("provider.deleted", { providerId, activeChanged });
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: true, activeChanged, mock: !config.apiKey }));
+    res.end(JSON.stringify({ ok: true, activeChanged, mock: !hasActiveModelKey() }));
   } catch (err) {
     respondBadRequest(res, req, err);
   }
@@ -191,12 +200,12 @@ export async function handleActivate(res: import("node:http").ServerResponse, re
   try {
     const r = await activate(body.providerId ?? body.id ?? "", body.modelId);
     if (r.activeChanged) {
-      bumpConfigVersion();
+      bumpCurrentUserConfigVersion();
       void refreshModelInfo().catch(() => {});
     }
     auditConfig("provider.activated", { providerId: body.providerId ?? body.id ?? "", modelId: body.modelId ?? null, activeChanged: r.activeChanged });
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: true, ...r, mock: !config.apiKey, baseURL: config.baseURL, reasoning: getReasoningState() }));
+    res.end(JSON.stringify({ ok: true, ...r, mock: !hasActiveModelKey(), baseURL: getActiveProviderStatus().baseURL, reasoning: getReasoningState() }));
   } catch (err) {
     respondBadRequest(res, req, err);
   }

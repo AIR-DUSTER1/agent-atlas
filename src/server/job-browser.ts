@@ -4,6 +4,7 @@
  * 直接驱动系统 Chrome/Edge，内置四平台搜索、列表解析、详情补全与持久登录态；
  * 不再查找外部 skill、Python 或脚本目录。所有浏览器操作串行并加入站点间冷却。
  */
+import { createHash } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
@@ -20,6 +21,8 @@ import { checkJobListHealth } from "./job-health.js";
 import { attachJobLivePage, beginJobLive, endJobLive, getJobLivePage, updateJobLive } from "./job-live.js";
 import { assertAllowedHttpUrl } from "../url-guard.js";
 import { cleanJd } from "./job-jdtext.js";
+import { userContextOrLocal } from "./middleware/user-context.js";
+import { isPostgresBackend } from "./persistence/postgres.js";
 
 const PROFILE_DIR_NAME = ".profile";
 const NAV_TIMEOUT_MS = 30_000;
@@ -188,8 +191,25 @@ export function getJobBrowserInfo(): { available: boolean; name: string; executa
   };
 }
 
-function profileDir(dataDir: string): string {
-  return join(dataDir, PROFILE_DIR_NAME);
+/**
+ * 浏览器登录态目录。
+ * 文件后端保持旧的 .profile 路径；PostgreSQL 多用户模式必须按 userId 分目录，
+ * 否则用户 A 扫码登录后，用户 B 会直接复用同一份 Cookie。
+ * 目录名使用 SHA-256 摘要而不是原始 userId，避免路径注入并减少身份信息落盘。
+ */
+export function jobBrowserProfileDir(
+  dataDir: string,
+  userId: string,
+  isolateByUser: boolean,
+): string {
+  const root = join(dataDir, PROFILE_DIR_NAME);
+  if (!isolateByUser) return root;
+  const digest = createHash("sha256").update(userId).digest("hex").slice(0, 32);
+  return join(root, `u-${digest}`);
+}
+
+export function currentJobBrowserProfileDir(dataDir: string): string {
+  return jobBrowserProfileDir(dataDir, userContextOrLocal().userId, isPostgresBackend());
 }
 
 export async function withPersistentBrowser<T>(
@@ -200,7 +220,7 @@ export async function withPersistentBrowser<T>(
   return enqueue(async () => {
     const executable = findBrowserExecutable();
     if (!executable) throw new Error(getJobBrowserInfo().error);
-    const dir = profileDir(dataDir);
+    const dir = currentJobBrowserProfileDir(dataDir);
     await fsp.mkdir(dir, { recursive: true });
     const { chromium } = await import("playwright-core");
     // 外层超时必须自己兜：playwright 的 launch timeout 覆盖不到「等 profile 锁」

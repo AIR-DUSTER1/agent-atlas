@@ -12,7 +12,7 @@
   <img alt="Hono" src="https://img.shields.io/badge/Hono-4.x-E36002">
   <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3.x-42B883">
   <img alt="Vite" src="https://img.shields.io/badge/Vite-6.x-646CFF">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.10.0--beta.3-F59E0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.10.0--beta.4-F59E0B">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-2EA043">
 </p>
 
@@ -226,8 +226,11 @@ DATABASE_ADMIN_URL=postgresql://agent:ADMIN_PASSWORD@postgres:5432/agentatlas
 - 用户用「用户名 + 密码」登录；管理员在「设置 → 账号与安全」创建用户、重置密码、管理访问令牌（CLI 通道 `npm run user:create -- --name Alice` 仍可用）。
 - 首登或密码被重置后强制改密；修改密码会使该用户全部会话与设备免登失效。
 - 连续 10 次登录失败锁定账户 15 分钟；IP 维度另有 5 次 / 15 分钟限流。
-- 会话、审批、checkpoint、项目和统计由 `userId` 隔离，数据库表启用 RLS。
-- 供应商、插件、MCP、技能、备份和诊断配置只允许管理员修改。
+- 会话、审批、checkpoint、项目、统计、**模型供应商配置**和**子代理目录**由 `userId` 隔离，数据库表启用 RLS。
+- 模型供应商与 API Key 存在当前用户的 `user_settings.modelConfig`，Key 使用 `DATA_KEY` 加密；不同用户不会看到或修改彼此的供应商。
+- 子代理目录存在当前用户的 `user_settings.subagents`，普通用户可以管理自己的子代理、启停和路由名片，不会覆盖其他用户配置。
+- 求职平台登录态在 PostgreSQL 模式按用户隔离到 `job-data/.profile/u-*`，扫码登录不会串用其他账号的 Cookie。
+- 插件、MCP、技能、备份和诊断配置仍是实例级配置，只允许管理员修改；非管理员不会看到用户管理入口。
 - 当前仍是单实例运行，SSE、限流和内存流锁尚未迁移到多实例。
 
 文件模式的本地访问密码锁在「设置 → 账号与安全」开启：设置后新设备配对需输入访问密码；忘记密码在本机运行 `npm run lock:clear`。
@@ -329,15 +332,15 @@ curl -N -X POST http://127.0.0.1:3000/api/chat \
 
 ## 版本与发布
 
-当前为 `0.10.0-beta.3` 开发预览。`package.json.version` 是唯一产品版本源，前端、健康探针、诊断和镜像都使用自动生成的构建身份，不再手工维护日期版本。
+当前为 `0.10.0-beta.4` 开发预览。`package.json.version` 是唯一产品版本源，前端、健康探针、诊断和镜像都使用自动生成的构建身份，不再手工维护日期版本。
 
 ```text
-0.10.0-beta.3 · 构建标识由当前提交自动生成
+0.10.0-beta.4 · 构建标识由当前提交自动生成
 ```
 
 - 每次合并到 `main` 都必须提升版本：beta/rc 线路递增 `N`，alpha 不得直接进入 `main`。
 - `0.7.x` 是同一功能线的小功能点/修复；`0.x.0` 是新的大功能组，可能包含破坏性调整；`x.0.0` 才是正式主版本。
-- 当前阶段不创建 Git tag；达到发布条件后使用 `v0.10.0-beta.3` 形式。
+- 当前阶段不创建 Git tag；达到发布条件后使用 `v0.10.0-beta.4` 形式。
 - `/healthz`、`/readyz` 与 `/api/version` 会返回版本、渠道、提交和 buildId。
 - 生产镜像使用不可变 digest，不使用 `latest`。
 - 版本规则由 `npm run version:check` 与 `npm run version:main-guard` 执行；开发规范维护在 `.plans/development-docs/versioning.md`（不提交）。

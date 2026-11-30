@@ -67,21 +67,14 @@ html[data-theme="light"] .subagent-stat-card { background: rgba(255,255,255,.72)
   border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 12px;
 }
 .subagents-search input::placeholder { color: var(--text-3); }
-.subagents-filters { display: flex; align-items: center; gap: 2px; flex: none; }
-.subagents-filter-tab {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-height: 34px; padding: 0 10px;
-  border: 0; border-bottom: 2px solid transparent; border-radius: 7px 7px 0 0;
-  background: transparent; color: var(--text-3); font: inherit; font-size: 11.5px; cursor: pointer;
-}
-.subagents-filter-tab:hover { color: var(--text); background: var(--bg-hover); }
-.subagents-filter-tab.active { color: var(--text); border-bottom-color: var(--accent); }
-.subagents-filter-tab span {
+.subagents-filters { display: flex; align-items: center; flex: none; }
+.subagents-filter-tabs { min-width: 270px; }
+.subagents-filter-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; }
+.subagents-tab-count {
   min-width: 18px; padding: 1px 5px; border-radius: 999px;
   background: var(--tag-bg); color: var(--text-3);
-  font-family: var(--mono); font-size: 9.5px; text-align: center;
+  font-family: var(--mono); font-size: 9.5px; line-height: 1.5; text-align: center;
 }
-.subagents-filter-tab.active span { color: var(--accent-soft); background: rgba(91,140,255,.14); }
 
 .subagents-list-meta {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -287,7 +280,7 @@ body.subagent-editor-open { overflow: hidden; }
 @media (max-width: 760px) {
   .subagents-head, .subagents-toolbar { align-items: stretch; flex-direction: column; }
   .subagent-add-btn, .subagents-search { width: 100%; max-width: none; }
-  .subagents-filters { align-self: flex-start; }
+  .subagents-filter-tabs { align-self: flex-start; min-width: 0; }
   .subagents-list-meta { align-items: flex-start; flex-direction: column; gap: 4px; }
   .subagent-card { grid-template-columns: 42px minmax(0, 1fr); align-items: start; }
   .subagent-card-icon { width: 38px; height: 38px; }
@@ -300,8 +293,7 @@ body.subagent-editor-open { overflow: hidden; }
 }
 @media (max-width: 460px) {
   .subagents-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .subagents-filter-tab { padding: 0 7px; }
-  .subagents-filter-tab span { display: none; }
+  .subagents-tab-count { display: none; }
   .subagent-card { grid-template-columns: 36px minmax(0, 1fr); gap: 10px; padding: 12px; }
   .subagent-card-icon { width: 34px; height: 34px; }
   .subagent-card-title h3 { max-width: 100%; }

@@ -4,7 +4,6 @@
  * 从 index.ts 拆出的「聊天域」：一条 SSE 生成器绑会话（真实图 / mock / 外部子进程），
  * 限流用 limits.ts，停不下来的部分轮也入档。协议坑（done 是兜底写的，不进事件循环）见内。
  */
-import { config } from "../../config.js";
 import { z } from "zod";
 
 // 请求体 schema（终态声明）：对话/恢复入口的字段形状；message 内容、decision 结构的语义
@@ -28,7 +27,9 @@ import {
   getSessionForUser, rebuildIfStale, beginTurnRecord, completeTurnRecord, isAgentKind,
   recordApproval, recordDecision, buildPrehistoryNote, takeContextSummary, type Session,
 } from "../sessions.js";
-import { getActiveId, getActiveModality, getContextWindowForActive } from "../settings.js";
+import {
+  getActiveId, getActiveModality, getActiveProtocol, getContextWindowForActive, hasActiveModelKey,
+} from "../settings.js";
 import { createContextWindowBudget } from "../../context-window.js";
 import { lifecycle } from "../lifecycle.js";
 import { beginRun, detachRun, endRun } from "../run-registry.js";
@@ -160,7 +161,7 @@ async function streamToClient(
     turnId: turn?.turnId ?? "",
     agentProfileId: session.agentProfileId,
     kind: session.kind,
-    provider: config.protocol,
+    provider: getActiveProtocol(),
     model: getActiveModelLabel() || "mock",
   });
 
@@ -345,7 +346,7 @@ async function streamToClient(
       turnId: turn?.turnId ?? "",
       agentProfileId: session.agentProfileId,
       kind: session.kind,
-      provider: config.protocol,
+      provider: getActiveProtocol(),
       model: getActiveModelLabel() || "mock",
       status: turnStatus,
       events: collected.length,
@@ -390,7 +391,7 @@ export async function handleChat(
   try {
     // 供应商级模型槽位也在这里取：拿到才继续，拒绝时同样零痕迹且能回 429。
     // 只对真实模型生效（mock / 外部 Agent 不走模型网关，不该占槽位）。
-    const needsModel = session.kind !== "external" && Boolean(config.apiKey);
+    const needsModel = session.kind !== "external" && hasActiveModelKey();
     const releaseModelSlot = needsModel ? await acquireModelSlot(getActiveId()) : null;
     try {
       await handleChatInner(res, req, session, message, body);
@@ -452,7 +453,7 @@ async function handleChatInner(
   }
 
   // 未配置 API_KEY → 模拟模式；否则跑真实图
-  if (!config.apiKey) {
+  if (!hasActiveModelKey()) {
     session.turns += 1; // 轮次递增，供模拟用量（上下文增长 / 缓存命中率）使用
     await streamToClient(res, req, session, (signal) =>
       mockRun({ message: typeof fullMessage === "string" ? fullMessage : message, rawMessage: message, kind: session.kind, sessionId: session.id, turnIndex: session.turns - 1, signal })
@@ -541,7 +542,7 @@ export async function handleResume(
   const releaseSlot = await acquireSessionSlotEventually(sessionId);
   try {
     // 真实模型的恢复同样要占供应商槽位；提前取，排队失败时还没登记轮次、能回 429。
-    const needsModel = Boolean(config.apiKey);
+    const needsModel = hasActiveModelKey();
     const releaseModelSlot = needsModel ? await acquireModelSlot(getActiveId()) : null;
     try {
       await handleResumeInner(res, req, session, resumeValue, body.continuous === true);
@@ -577,7 +578,7 @@ async function handleResumeInner(
   // 让本次 resume 在原图上完成（配置从下一条消息起生效）
   if (!approval) await rebuildIfStale(session);
 
-  if (!config.apiKey && clarification) {
+  if (!hasActiveModelKey() && clarification) {
     res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ error: "模拟模式不支持澄清恢复，请配置模型后重新发起请求" }));
     return;
@@ -617,7 +618,7 @@ async function handleResumeInner(
   beginTurnRecord(session, recordUser, undefined, true);
   beginTaskSegment(session, true, recordUser);
 
-  if (!config.apiKey) {
+  if (!hasActiveModelKey()) {
     const approved = approval?.type === "approval" ? approval : undefined;
     await streamToClient(
       res,
