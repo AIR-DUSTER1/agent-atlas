@@ -6,7 +6,7 @@
  *   1) 技能目录常驻 —— 每轮 system 注记带全部启用技能的紧凑目录（名称 + 标识 +
  *      一句话描述），模型随时知道有什么可用；目录有总字符预算封顶，不随技能数膨胀；
  *   2) 关键词命中自动注入 —— trigger / 名称 / 标识命中时正文直接进上下文
- *      （强相关零模型成本），每轮最多 2 个、每个有字符上限；
+ *      （强相关零模型成本），命中技能全部载入，每个正文有字符上限；
  *   3) 模型主动取用 —— 目录里有、但没自动加载的长尾，由模型调 use_skill 工具
  *      按标识取全文（tools-skill.ts）。
  * 设计立场：
@@ -33,8 +33,6 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
  */
 export const SKILLS_DIR = process.env.SKILLS_DIR || join(MODULE_DIR, "..", ".setting", "skills");
 
-/** 每轮最多注入几个技能（超出按命中分数截断） */
-const MAX_SKILLS_PER_TURN = 2;
 /** 单技能正文进上下文的字符上限（超出截断并标注） */
 const MAX_SKILL_CHARS = 4_000;
 /** 单个技能文件读取上限（防止误放大文件进来） */
@@ -253,7 +251,7 @@ export interface SkillMatch {
 /**
  * 按用户消息匹配技能。
  * 计分：命中短语数优先，其次短语越长越具体（「提交信息」比「提交」更准）。
- * 名称、标识和显式 triggers 都参与匹配；只返回前 MAX_SKILLS_PER_TURN 个。
+ * 名称、标识和显式 triggers 都参与匹配；相关技能按分数排序后全部返回。
  */
 export function matchSkills(skills: Skill[], userText: string): SkillMatch[] {
   const haystack = userText.toLowerCase();
@@ -275,7 +273,6 @@ export function matchSkills(skills: Skill[], userText: string): SkillMatch[] {
   }
   return scored
     .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_SKILLS_PER_TURN)
     .map(({ skill, hits }) => ({ skill, hits }));
 }
 

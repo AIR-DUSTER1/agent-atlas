@@ -212,7 +212,7 @@ async function importFiles(payloads: Array<{ name: string; content: string }>): 
   <section class="skills-overview-card" aria-labelledby="skills-overview-title">
     <div class="skills-overview-copy">
       <h3 id="skills-overview-title">技能</h3>
-      <p>技能是一组基于上下文触发的指令集，用于稳定执行专业任务。启用后仅在消息命中触发词或技能名称时载入，每轮最多 2 个。</p>
+      <p>技能是一组基于上下文触发的指令集，用于稳定执行专业任务。启用后仅在消息命中触发词或技能名称时载入。</p>
     </div>
     <div class="skills-overview-actions">
       <Button id="skill-upload-btn" class="ghost-btn small skills-primary-btn" @click="triggerSkillUpload">

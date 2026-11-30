@@ -4,7 +4,7 @@
  * 守五条：
  *   1. frontmatter 解析：name/description/triggers（含中文顿号分隔）；
  *   2. 坏数据降级：没有 frontmatter / 格式坏 → 整份当正文，不报错；
- *   3. 触发词、技能名称或 ID 命中即返回，按具体度排序，每轮最多 2 个；
+ *   3. 触发词、技能名称或 ID 命中即返回，按具体度排序，不限制每轮数量；
  *   4. 注入文本：命中带关键词说明，未命中返回 null（零开销）；
  *   5. 写操作：校验标识白名单、同名覆盖、删除。
  */
@@ -84,7 +84,7 @@ test("没有 frontmatter 的文件也能当技能用（整份是正文，无触�
   assert.equal(s.body, "只是正文，没有元数据");
 });
 
-test("触发词、名称与 ID 命中：按具体度排序，每轮最多 2 个且不限制技能总数", async () => {
+test("触发词、名称与 ID 命中：按具体度排序，全部返回且不限制技能总数", async () => {
   resetSkillsCache();
   const skills = await listSkills();
   const matched = matchSkills(skills, "帮我写个提交信息");
@@ -111,13 +111,13 @@ test("触发词、名称与 ID 命中：按具体度排序，每轮最多 2 个�
   await writeSkill("many-triggers.md", `---\ntriggers: ${triggers.join(", ")}\n---\n多触发词正文`);
   assert.equal(matchSkills(await listSkills(), "请匹配批量触发词25")[0]?.skill.id, "many-triggers");
 
-  // 造 3 个都能命中的技能，验证每轮上限仍为 2。
+  // 造 3 个都能命中的技能，验证不再按每轮 2 个截断。
   resetSkillsCache();
   for (const n of [1, 2, 3]) {
-    await writeSkill(`multi-${n}.md`, `---\ntriggers: 每轮上限关键词\n---\n正文 ${n}`);
+    await writeSkill(`multi-${n}.md`, `---\ntriggers: 全部命中关键词\n---\n正文 ${n}`);
   }
-  const many = matchSkills(await listSkills(), "每轮上限关键词");
-  assert.equal(many.length, 2, `每轮最多 2 个，实际 ${many.length}`);
+  const many = matchSkills(await listSkills(), "全部命中关键词");
+  assert.equal(many.length, 3, `所有命中技能都应返回，实际 ${many.length}`);
 
   // 技能目录总数不再被 100 个的硬上限截断。
   const beforeBulk = (await listSkills()).length;
