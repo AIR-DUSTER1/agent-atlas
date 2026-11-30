@@ -19,6 +19,7 @@ import {
 import { writeJobHtmlReport } from "../../src/server/job-html.js";
 import { writeJobWorkbook } from "../../src/server/job-workbook.js";
 import { checkJobListHealth } from "../../src/server/job-health.js";
+import { jobBrowserProfileDir } from "../../src/server/job-browser.js";
 import { applyJobSelector, loadJobSelectorRuntime } from "../../src/server/job-selectors.js";
 import { parseNativeCard } from "../../src/server/job-cards.js";
 import { cleanJd } from "../../src/server/job-jdtext.js";
@@ -456,6 +457,17 @@ test("求职数据目录：相对路径按根解析，根外绝对路径和 .. �
   }
 });
 
+test("多用户模式求职登录态使用独立 profile 目录", () => {
+  const root = resolve(tmpdir(), "job-profile-root");
+  const legacy = jobBrowserProfileDir(root, "user-a", false);
+  const a = jobBrowserProfileDir(root, "user-a", true);
+  const b = jobBrowserProfileDir(root, "user-b", true);
+  assert.equal(legacy, join(root, ".profile"));
+  assert.notEqual(a, b, "不同 userId 必须使用不同浏览器 profile");
+  assert.match(a, /[\\/]\.profile[\\/]u-[a-f0-9]{32}$/);
+  assert.doesNotMatch(a, /user-a/, "目录名不得直接落原始 userId");
+});
+
 test("生产容器把求职数据目录固定到可写 /data 卷", async () => {
   const [dockerfile, compose, production] = await Promise.all([
     readFile(new URL("../../Dockerfile", import.meta.url), "utf8"),
@@ -485,5 +497,6 @@ test("架构约束：求职执行服务不再引用 skill 根目录、Python 脚
   assert.doesNotMatch(html, /job-skill-dir|job-python-bin|技能根目录|Python 解释器/);
   assert.match(view, /job-data-dir/);
   assert.match(view, /\/data\/job-data/);
+  assert.match(view, /\.profile\/u-\*/);
   assert.match(view, /无需 Python \/ Skill/);
 });

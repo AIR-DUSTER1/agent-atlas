@@ -132,6 +132,7 @@ scrape_configs:
 ## 7. 数据边界
 
 - `.env`、`production.env`、`.web-config.json`、`.setting/`、`data/` 不得进入 Git 或镜像。
+- 求职平台登录态是第三方 Cookie 数据；PostgreSQL 模式按 userId 放在 `.profile/u-*`，目录权限应与 `/data` 同等级保护。
 - 生产数据卷权限建议 `0700` 目录、`0600` 敏感文件（以宿主操作系统能力为准）。
 - 文件配置、PostgreSQL `user_settings` 备份仍含加密后的供应商 Key；备份本身仍按敏感数据管理。
 - `DATA_KEY` 不属于备份目录，需单独保存在密码管理器或 KMS。

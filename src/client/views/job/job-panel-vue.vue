@@ -204,8 +204,8 @@ onMounted(() => {
 
     <div class="field-label ext-head">平台登录 <em class="key-state">BOSS直聘必须登录，其余建议登录</em></div>
     <p class="settings-note" style="margin-top:0;">
-      点按钮会拉起独立浏览器打开对应平台登录页，请扫码。登录态保存在数据目录的 <code>.profile/</code>，
-      之后内置采集流程会复用，不用重复登录。采集时会出现独立浏览器窗口，遇到站点安全验证可在窗口中完成；未登录时 BOSS直聘列表页通常会被拦截。
+      点按钮会拉起独立浏览器打开对应平台登录页，请扫码。登录态按当前用户隔离保存在数据目录的 <code>.profile/u-*</code>，
+      之后同一用户的采集流程会复用，不会串用其他账号的 Cookie。采集时会出现独立浏览器窗口，遇到站点安全验证可在窗口中完成；未登录时 BOSS直聘列表页通常会被拦截。
     </p>
     <div id="job-platforms" class="job-platforms">
       <Button v-for="platform in JOB_PLATFORMS" :key="platform.id" class="ui-button job-login-btn" :aria-label="`登录 ${platform.label}`" :disabled="store.loggingInPlatform === platform.id" @click="login(platform)">
