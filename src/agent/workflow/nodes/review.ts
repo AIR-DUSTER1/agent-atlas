@@ -59,6 +59,20 @@ export function createReviewNode(runtime: WorkflowRuntime) {
     // 回炉上限：普通模式 3 次防死循环；连续模式放宽到保险丝级，靠空转熔断与异常兜底
     const cap = continuous ? MAX_CONTINUOUS_REVISIONS : MAX_REVIEW_REVISIONS;
     const finishPlan = (status: "completed" | "failed", target = plan) => finalizeWorkflowPlan(target, status);
+    // 工具已明确要求用户先处理（未登录 / 贝壳鉴权失效 / 数据目录不可写），
+    // 且回答已把该前置动作讲清楚：本轮没有模型能继续推进的事，反思必须收口。
+    // 真实事故：求职采集因智联未登录中止，结论已给出登录步骤，反思仍判
+    // 「没采集到岗位」不通过，同一段回答被重复三遍。这里连反思模型都不再调用，
+    // 计划步骤一并收口为 failed（被登录拦截不是完成），避免流程面板停在假进行中。
+    const blocker = latestTurnToolBlocker(state.messages);
+    if (blocker && answerExplainsBlocker(answer, blocker)) {
+      return {
+        reviewFeedback: "",
+        reviewAttempts: attempts + 1,
+        ...bookkeeping,
+        ...(plan ? { workflowPlan: finishPlan("failed") } : {}),
+      };
+    }
     try {
       const response = await invokeModel(runtime.reviewerModel, [
         { role: "system", content: continuous ? runtime.continuousReviewPrompt : runtime.reviewPrompt },
@@ -74,20 +88,6 @@ export function createReviewNode(runtime: WorkflowRuntime) {
       ], nodeConfig?.signal, runtime.options.sessionId);
       runtime.observeModel("review", response);
       const review = parseReviewResult(contentText(response.content));
-      // 工具已明确要求用户先处理（未登录 / 贝壳鉴权失效 / 数据目录不可写），
-      // 且回答已把该前置动作讲清楚：本轮没有模型能继续推进的事，反思必须收口。
-      // 真实事故：求职采集因智联未登录中止，结论已给出登录步骤，反思仍判
-      // 「没采集到岗位」不通过，同一段回答被重复三遍。计划步骤此刻一并收口为
-      // failed（被登录拦截不是完成），避免流程面板停在假进行中。
-      const blocker = latestTurnToolBlocker(state.messages);
-      if (blocker && answerExplainsBlocker(answer, blocker)) {
-        return {
-          reviewFeedback: "",
-          reviewAttempts: attempts + 1,
-          ...bookkeeping,
-          ...(plan ? { workflowPlan: finishPlan("failed") } : {}),
-        };
-      }
       // 模型常忘记把最后一个 in_progress 步骤标 completed。反思已确认结果满足需求时，
       // 若只差这一个 active 步骤封口，由编排层补 bookkeeping，避免同一答案被反复回炉。
       const settledPlan = review.passes ? settleReviewPassedPlan(plan) : plan;
