@@ -204,7 +204,7 @@ test("房源结论直接展示地图与户型图，工具卡不再承载媒体",
   // 结论块必须排在正文之后（结论在回答下方，不是散落在工具卡之间）
   const ordered = await page.evaluate(() => {
     const conclusionEl = document.querySelector("#messages .conclusion-media");
-    const md = document.querySelector("#messages .md");
+    const md = [...document.querySelectorAll<HTMLElement>("#messages .md")].at(-1);
     if (!conclusionEl || !md) return false;
     return Boolean(md.compareDocumentPosition(conclusionEl) & Node.DOCUMENT_POSITION_FOLLOWING);
   });

@@ -6,7 +6,7 @@
  * 表格，挂到最终回答下方。内部 ID 只参与匹配，不展示给用户；流式或重写
  * 阶段自动撤下旧表，避免结论与过程不一致。
  */
-import { blockBodies, partEls, state } from "../core/state.js";
+import { blockBodies, state } from "../core/state.js";
 import {
   collectEstateConclusionMedia,
   floorPlanCellLabel,
@@ -500,17 +500,13 @@ export function refreshConclusionMedia(block: AssistantBlock): void {
 
   const section = renderConclusion(media);
   const existing = conclusionEls.get(block);
-  if (existing && existing.parentElement === body) {
+  if (existing?.parentElement === body) {
     existing.replaceWith(section);
-  } else {
-    const textEl = partEls.get(textPart)?.el;
-    if (textEl?.parentElement === body) {
-      textEl.after(section);
-    } else {
-      const usage = body.querySelector<HTMLElement>(".usage-caption");
-      body.insertBefore(section, usage ?? null);
-    }
   }
+  // 结论附件必须始终在本回合正文和工具轨迹之后。若只在 textEl.after()
+  // 插入，后续工具卡会追加到附件之后，用户就得在表格和最终结论之间来回滚动。
+  // 每次刷新都移到 assistant-body 末尾，保证「先读结论，再看对比表」。
+  body.appendChild(section);
   conclusionEls.set(block, section);
   body.classList.add("has-conclusion-media");
 }
