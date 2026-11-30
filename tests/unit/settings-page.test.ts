@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { readClientFiles, readClientSource } from "../helpers/client-source.js";
 import { quickReasoningDisplayLabel, visibleQuickReasoningLevels } from "../../src/client/modules/reasoning-display.js";
+import { canAccessSettingsView } from "../../src/client/stores/settings/settings-access.js";
 import { readClientIndexHtml } from "../helpers/client-html.js";
 
 const root = new URL("../../src/client/", import.meta.url);
@@ -20,6 +21,16 @@ test("设置导航按工作台/扩展/数据分组，并支持搜索过滤与 / 
   assert.match(nav, /event\.key !== "\/"/);
   assert.match(nav, /filteredGroups/);
 });
+test("用户管理导航按角色 fail-closed：非管理员从不显示", async () => {
+  assert.equal(canAccessSettingsView("users", "unknown"), false);
+  assert.equal(canAccessSettingsView("users", "postgres-member"), false);
+  assert.equal(canAccessSettingsView("users", "postgres-admin"), true);
+  assert.equal(canAccessSettingsView("users", "file"), true);
+  const store = await readClientFiles(["stores/settings.ts", "views/settings.ts"]);
+  assert.match(store, /canAccessSettingsView\(item\.view, this\.access\)/);
+  assert.match(store, /await useSettingsStore\(\)\.loadAccess\(\)/);
+});
+
 test("设置入口固定在左下，顶栏不再散放记忆/统计/设置按钮", async () => {
   const html = await readClientIndexHtml();
   const topbar = html.slice(html.indexOf('<header id="topbar">'), html.indexOf("</header>"));

@@ -23,9 +23,7 @@ export async function refreshUsers(): Promise<boolean> {
   await store.init();
   const isPg = store.mode === "postgres";
   const isAdmin = store.isAdmin;
-  // 分区入口对「pg 且非 admin」隐藏（壳级 DOM，组件管不到导航）
-  const navItem = document.querySelector<HTMLElement>(".settings-nav-item[data-settings-view='users']");
-  navItem?.classList.toggle("hidden", isPg && !isAdmin);
+  // 导航可见性由 settings store 的角色探测统一决定；这里只返回直开 URL 的守卫结果。
   if (isPg && !isAdmin) return false;
   return true;
 }

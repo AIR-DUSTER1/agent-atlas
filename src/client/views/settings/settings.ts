@@ -99,11 +99,16 @@ export function showSettingsView(view: string): void {
   }
 }
 
-/** 挂载设置导航组件（幂等；设置页首次打开时调用）。 */
+/** 挂载设置导航组件（先完成角色探测，避免非管理员短暂看到用户管理）。 */
 export async function mountSettingsNav(): Promise<void> {
-  void import("./settings-nav-vue.js")
-    .then((m) => m.mountSettingsNavVue())
-    .catch(() => {});
+  try {
+    const { useSettingsStore } = await import("../../stores/settings/settings.js");
+    await useSettingsStore().loadAccess();
+    const { mountSettingsNavVue } = await import("./settings-nav-vue.js");
+    mountSettingsNavVue();
+  } catch {
+    // 设置壳仍可打开；导航探测失败时 store 保持最小权限。
+  }
 }
 
 function setTracingPanelError(err: unknown): void {

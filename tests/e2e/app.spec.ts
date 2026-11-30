@@ -92,6 +92,28 @@ test("静默会话、设置分区、供应商弹窗与设备隔离提示", async
   expect(pageErrors).toEqual([]);
 });
 
+test("非管理员设置页不渲染用户管理入口", async ({ page }) => {
+  await page.route("**/api/auth/me", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        userId: "e2e-member",
+        username: "member",
+        displayName: "普通成员",
+        role: "member",
+        mustChangePassword: false,
+        backend: "postgres",
+      }),
+    });
+  });
+  await login(page);
+  await page.locator("#settings-btn").click();
+  await expect(page.locator("#settings-page")).toBeVisible();
+  await expect(page.locator('[data-settings-view="users"]')).toHaveCount(0);
+  await expect(page.locator('[data-settings-view="models"]')).toBeVisible();
+});
+
 test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
