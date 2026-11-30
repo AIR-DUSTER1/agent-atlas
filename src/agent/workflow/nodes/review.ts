@@ -40,6 +40,40 @@ function answerExplainsBlocker(answer: string, blocker: ToolUserActionBlocker): 
   }
 }
 
+/** 空白差异不影响「同一段结论」的判定。 */
+function normalizeAnswerText(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * 本轮里上一条「回答型」AI 消息的正文（跳过带 tool_calls 的工具轮前言）。
+ * 只看本轮（最后一条 HumanMessage 之后）：跨回合重复回答是正常行为，不能误判。
+ */
+function previousAnswerThisTurn(messages: WorkflowStateType["messages"]): string {
+  let turnStart = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.getType() === "human") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  let skippedCurrent = false;
+  for (let index = messages.length - 1; index >= turnStart; index -= 1) {
+    const message = messages[index];
+    if (!message || message.getType() !== "ai") continue;
+    const ai = message as AIMessage;
+    if ((ai.tool_calls?.length ?? 0) > 0) continue;
+    const text = contentText(ai.content).trim();
+    if (!text) continue;
+    if (!skippedCurrent) {
+      skippedCurrent = true;
+      continue;
+    }
+    return text;
+  }
+  return "";
+}
+
 export function createReviewNode(runtime: WorkflowRuntime) {
   return async function reviewNode(state: WorkflowStateType, nodeConfig?: { signal?: AbortSignal }) {
     const last = state.messages.at(-1);
@@ -79,6 +113,18 @@ export function createReviewNode(runtime: WorkflowRuntime) {
         ...(plan ? { workflowPlan: finishPlan("failed") } : {}),
       };
     }
+    // 同一条结论已经被原样重说过一次：再回炉也不可能得到新内容（真实事故：
+    // 房产推荐结论因流程步骤未封口被连续回炉，用户看到三遍相同答案）。
+    // 只认本轮、只认不带 tool_calls 的回答，避免误伤工具轮前后言或跨回合重复。
+    const previousAnswer = previousAnswerThisTurn(state.messages);
+    if (previousAnswer && normalizeAnswerText(previousAnswer) === normalizeAnswerText(answer)) {
+      return {
+        reviewFeedback: "",
+        reviewAttempts: attempts + 1,
+        ...bookkeeping,
+        ...(plan ? { workflowPlan: finishPlan(unfinishedPlanSteps.length ? "failed" : "completed") } : {}),
+      };
+    }
     try {
       const response = await invokeModel(runtime.reviewerModel, [
         { role: "system", content: continuous ? runtime.continuousReviewPrompt : runtime.reviewPrompt },
@@ -100,11 +146,16 @@ export function createReviewNode(runtime: WorkflowRuntime) {
       const unsettledPlanSteps = settledPlan?.steps.filter(
         (step) => step.status !== "completed" && step.status !== "skipped",
       ) ?? [];
-      // 计划是可见承诺：仍有 pending / failed 步骤时，即使模型说 passes 也不能提前收尾。
-      if (review.passes && unsettledPlanSteps.length && attempts < cap) {
-        const names = unsettledPlanSteps.slice(0, 6).map((step) => step.title).join("、");
+      // 只有 pending / in_progress 代表「还有没做的事」；failed / skipped 是流程契约
+      // 允许的终态（数据缺失等），由回答说明原因即可收尾，不能反过来堵死反思——
+      // 真实事故：一条步骤标 failed 后反思永远判不完成，同一结论被重复三遍。
+      const blockingPlanSteps = settledPlan?.steps.filter(
+        (step) => step.status === "pending" || step.status === "in_progress",
+      ) ?? [];
+      if (review.passes && blockingPlanSteps.length && attempts < cap) {
+        const names = blockingPlanSteps.slice(0, 6).map((step) => step.title).join("、");
         return {
-          reviewFeedback: `执行流程仍有未完成或失败的步骤：${names}。请继续执行，并用 update_workflow_plan 同步证据；无法完成的步骤标记 failed 或 skipped 并说明原因。`,
+          reviewFeedback: `执行流程仍有未完成步骤（pending / in_progress）：${names}。请继续执行，并用 update_workflow_plan 同步证据；无法完成的步骤标记 failed 或 skipped 并说明原因。`,
           reviewAttempts: attempts + 1,
           ...bookkeeping,
         };

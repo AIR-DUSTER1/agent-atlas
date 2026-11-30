@@ -21,6 +21,10 @@ import { estateProfile } from "../../src/agent/estate.js";
 import { calculator } from "../../src/tools.js";
 import { AGENT_RECURSION_LIMIT } from "../../src/config.js";
 import { latestTurnToolBlocker } from "../../src/agent/turn-stop.js";
+import { createReviewNode } from "../../src/agent/workflow/nodes/review.js";
+import { CONTINUOUS_REVIEW_PROMPT, REVIEW_PROMPT } from "../../src/agent/workflow/prompts.js";
+import type { WorkflowRuntime } from "../../src/agent/workflow/runtime.js";
+import type { WorkflowStateType } from "../../src/agent/workflow/state.js";
 
 const testProfile: AgentProfile = {
   id: "general",
@@ -684,4 +688,103 @@ test("需要用户处理的工具判定：冷却等待命中，普通失败不�
     name: "house_search",
   });
   assert.equal(latestTurnToolBlocker([human, ai, plain]), null);
+});
+
+/** 直接驱动反思节点：只填节点实际读取的运行时字段，避免为单测建整张图。 */
+function reviewRuntime(reviewer: WorkflowChatModel): WorkflowRuntime {
+  return {
+    reviewerModel: reviewer,
+    reviewPrompt: REVIEW_PROMPT,
+    continuousReviewPrompt: CONTINUOUS_REVIEW_PROMPT,
+    options: {},
+    observeModel: () => undefined,
+  } as unknown as WorkflowRuntime;
+}
+
+function reviewState(overrides: Partial<WorkflowStateType>): WorkflowStateType {
+  return {
+    messages: [],
+    requirementBrief: "在青岛找租房并对比",
+    clarificationHistory: "",
+    reviewFeedback: "",
+    reviewAttempts: 0,
+    continuousMode: false,
+    idleReviewRounds: 0,
+    lastReviewMessageCount: 0,
+    workflowPlan: null,
+    ...overrides,
+  } as unknown as WorkflowStateType;
+}
+
+test("反思：流程步骤 failed 且回答说明原因时收口，不再要求继续", async () => {
+  // 流程契约允许把数据缺失的步骤标 failed；反思规则若继续把 failed 当未完成，
+  // 两者互相矛盾 → 同一段结论被反复回炉（真实事故：房源对比结论重复三遍）。
+  const reviewerFake = new FakeListChatModel({
+    responses: [JSON.stringify({ passes: true, reason: "数据缺失已在回答里说明", feedback: "" })],
+  });
+  const node = createReviewNode(reviewRuntime(reviewerFake as unknown as WorkflowChatModel));
+  const plan = {
+    id: "plan-1",
+    revision: 2,
+    goal: "在青岛找租房并对比",
+    status: "running",
+    activeStepId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    steps: [
+      { id: "step-1", title: "搜索候选", status: "completed" },
+      { id: "step-2", title: "补充详情", status: "failed", note: "新贵都A区详情缺失" },
+    ],
+  };
+  const result = await node(reviewState({
+    messages: [
+      new HumanMessage("帮我找青岛租房并对比"),
+      new AIMessage("首选当代美居 ¥2,700/月；7080 中心广场 ¥3,000/月；逍遥小区 ¥3,000/月；新贵都A区详情缺失。"),
+    ],
+    workflowPlan: plan as never,
+  }) as never, {});
+
+  assert.equal(result.reviewFeedback, "");
+  assert.equal((result as { workflowPlan?: { status?: string } }).workflowPlan?.status, "failed");
+});
+
+test("反思：同一段结论原样重复时直接收口，不再回炉", async () => {
+  const answer = "首选当代美居 ¥2,700/月；取舍 7080 中心广场 ¥3,000/月；风险：阳台未标注。";
+  let calls = 0;
+  const reviewer: WorkflowChatModel = {
+    invoke: async () => {
+      calls += 1;
+      return new AIMessage(JSON.stringify({ passes: false, reason: "未完成", feedback: "请继续" }));
+    },
+  };
+  const node = createReviewNode(reviewRuntime(reviewer));
+  const result = await node(reviewState({
+    messages: [new HumanMessage("帮我找青岛租房"), new AIMessage(answer), new AIMessage(answer)],
+  }) as never, {});
+
+  assert.equal(result.reviewFeedback, "");
+  assert.equal(calls, 0, "重复结论不应再调用反思模型");
+});
+
+test("反思：跨回合相同回答不触发重复熔断", async () => {
+  const answer = "首选当代美居 ¥2,700/月。";
+  let calls = 0;
+  const reviewer: WorkflowChatModel = {
+    invoke: async () => {
+      calls += 1;
+      return new AIMessage(JSON.stringify({ passes: false, reason: "没覆盖新要求", feedback: "请补充 7080 的方案" }));
+    },
+  };
+  const node = createReviewNode(reviewRuntime(reviewer));
+  const result = await node(reviewState({
+    messages: [
+      new HumanMessage("第一问"),
+      new AIMessage(answer),
+      new HumanMessage("再问一遍并补充对比"),
+      new AIMessage(answer),
+    ],
+  }) as never, {});
+
+  assert.equal(calls, 1, "跨回合重复回答仍应走正常反思");
+  assert.match(String(result.reviewFeedback), /请补充 7080 的方案/);
 });

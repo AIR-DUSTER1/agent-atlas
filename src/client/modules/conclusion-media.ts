@@ -360,17 +360,23 @@ function propertyCommunity(property: ConclusionProperty): string {
 }
 
 /**
- * 最终回答是用户真正看到的结论。只有同一句中同时命中面积、户型和/或租金的
- * 房源才优先进入表格，防止搜索前几条挤掉模型最终推荐的房源。
+ * 最终回答是用户真正看到的结论。结论里点到小区名就代表它是推荐/对比对象，
+ * 不能因为这一句没复述面积就把房源丢掉（真实事故：结论对比三套，表格只留一套）。
+ * 没有小区名的房源才退回「面积 + 租金/户型」同句命中。
  */
-function propertyMentionScore(property: ConclusionProperty, segments: string[], knownCommunities: string[]): number {
+function propertyMentionScore(
+  property: ConclusionProperty,
+  segments: string[],
+  knownCommunities: string[],
+  communityCounts: Map<string, number>,
+): number {
   const titleArea = firstMatch(property.title, /([\d.]+\s*(?:㎡|平|m²))/i);
   const area = firstNumber(property.area || titleArea);
-  if (!area) return 0;
   const price = firstNumber(property.price || "");
   const layout = property.layout || firstMatch(property.title, /(\d+室\d+厅)/);
   const community = propertyCommunity(property);
-  const areaRe = new RegExp(`${escapeRegExp(area)}(?:㎡|平|m²)`, "i");
+  const communityAmbiguous = Boolean(community) && (communityCounts.get(community) ?? 0) > 1;
+  const areaRe = area ? new RegExp(`${escapeRegExp(area)}(?:㎡|平|m²)`, "i") : null;
   // 结论常用「¥2,500」这种不带 /月的简写，也必须算命中；否则会漏掉正文里明确推荐的房源。
   const priceRe = price
     ? new RegExp(`(?:(?:¥|￥)${escapeRegExp(price)}(?=\\D|$)|${escapeRegExp(price)}(?:万|元|/月|每月))`, "i")
@@ -378,11 +384,26 @@ function propertyMentionScore(property: ConclusionProperty, segments: string[], 
   let best = 0;
   for (const segment of segments) {
     const segmentCommunities = knownCommunities.filter((name) => segment.includes(name));
-    if (segmentCommunities.length && (!community || !segmentCommunities.some((name) => name.includes(community) || community.includes(name)))) continue;
-    if (!areaRe.test(segment)) continue;
-    let score = 1;
-    if (priceRe?.test(segment)) score += 3;
-    if (layout && segment.includes(layout)) score += 2;
+    const communityHit = Boolean(community)
+      && (segment.includes(community)
+        || segmentCommunities.some((name) => name.includes(community) || community.includes(name)));
+    // 这一句在聊别的小区：不能把当前房源算作被推荐。
+    if (segmentCommunities.length && !communityHit) continue;
+    const areaHit = Boolean(areaRe?.test(segment));
+    const priceHit = Boolean(priceRe?.test(segment));
+    const layoutHit = Boolean(layout && segment.includes(layout));
+    // 同一小区有多套候选时，光提小区名不能代表这一套（否则同小区全部挤进表）；
+    // 必须有面积/租金/户型其中一项把它区分出来。
+    const communityQualified = communityHit && (!communityAmbiguous || areaHit || priceHit || layoutHit);
+    // 名字和面积都没有命中时，租金/户型单独命中不算证据（「2室1厅」会命中所有两居）；
+    // 只有小区名或面积能确认「这句话在说这套房」。
+    if (!communityQualified && !areaHit) continue;
+    let score = 0;
+    if (communityQualified) score += 3;
+    if (areaHit) score += 1;
+    if (priceHit) score += 2;
+    if (layoutHit) score += 2;
+    if (!score) continue;
     best = Math.max(best, score);
   }
   return best;
@@ -724,8 +745,17 @@ export function collectEstateConclusionMedia(parts: AssistantPart[], answerText 
 
   const answerSegments = normalizedAnswerSegments(answerText);
   const knownCommunities = [...new Set(candidates.map(propertyCommunity).filter(Boolean))];
+  const communityCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    const name = propertyCommunity(candidate);
+    if (name) communityCounts.set(name, (communityCounts.get(name) ?? 0) + 1);
+  }
   const mentioned = candidates
-    .map((property, index) => ({ property, index, score: propertyMentionScore(property, answerSegments, knownCommunities) }))
+    .map((property, index) => ({
+      property,
+      index,
+      score: propertyMentionScore(property, answerSegments, knownCommunities, communityCounts),
+    }))
     .filter((item) => item.score >= 2)
     .sort((left, right) => right.score - left.score || priceValue(left.property) - priceValue(right.property) || left.index - right.index);
   const fallback = candidates
