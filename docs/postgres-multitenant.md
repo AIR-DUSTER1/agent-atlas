@@ -14,6 +14,7 @@
 - 模型供应商按 `userId` 存入 `user_settings.modelConfig`，API Key 经 `DATA_KEY` 加密后落库
 - 子代理目录按 `userId` 存入 `user_settings.subagents`，普通用户可管理自己的子代理
 - 招聘平台登录 Cookie 按 `userId` 隔离到 `JOB_DATA_DIR/.profile/u-*`
+- 贝壳 CLI 登录凭证按 `userId` 隔离到 `BEIKE_USER_HOME/u-*/.beike`；子进程会移除全局 `BEIKE_MCP_API_KEY`，登录失效与限流冷却只影响当前用户
 - 插件、MCP、技能、备份与诊断接口只允许管理员操作
 
 当前仍**不是多实例高可用**：SSE 连接、限流、内存会话缓存和同会话流锁仍在单个进程内。数据库已经为后续多实例提供持久化基础，但滚动多副本之前还需要共享会话查询、分布式锁和对象存储迁移。

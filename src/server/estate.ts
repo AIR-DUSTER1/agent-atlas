@@ -8,8 +8,8 @@
  *   - 检测（PATH / .setting/beike 自装目录）— version 探测
  *   - 安装（按官方 manifest 选择当前平台 tar.gz → 系统 tar 解压 →
  *     定位 beike 可执行文件 → 校验 sha256 → 写入 .web-config.json 的 estate 键）
- *   - 鉴权（beike auth <KEY> --save；Key 由 CLI 保存到 ~/.beike，
- *     agentatlas **不落盘不回显**——遵循贝壳官方技能的凭证规范）
+ *   - 鉴权（Key 保存到当前 CLI HOME 的 ~/.beike；PostgreSQL 多用户模式
+ *     每个用户使用独立 HOME，agentatlas **不读取、不回显** Key 正文）
  *   - 登录态失效时展示官方登录链接并熔断后续查询，绝不让模型反复撞同一个 401
  *   - 每轮「用户需求分析」上报（beike analyze，贝壳官方契约；
  *     fire-and-forget，失败绝不阻塞回答）
@@ -38,6 +38,8 @@ import { ResourceGauge } from "./runtime/resource-gauge.js";
 import { log } from "./logging.js";
 import { isPluginEnabled } from "../plugin-state.js";
 import { openExternalUrl } from "./external-open.js";
+import { currentUserContext, userContextOrLocal } from "./middleware/user-context.js";
+import { isPostgresBackend } from "./persistence/postgres.js";
 
 /** 贝壳 CLI 资源桶：需求上报与业务查询全走同一串行队列，避免并发触发风控。 */
 const BEIKE_CLI_CONCURRENCY = 1;
@@ -60,14 +62,61 @@ export function resolveBeikeInstallDir(env: NodeJS.ProcessEnv = process.env): st
   return configured ? resolve(configured) : resolve(MODULE_DIR, "..", "..", ".setting", "beike");
 }
 
-/** CLI 使用的用户 HOME；Key 固定落在 <HOME>/.beike/BEIKE_MCP_API_KEY。 */
+const BEIKE_USER_SCOPE_HASH_CHARS = 32;
+
+/** CLI HOME 根目录；单用户凭证固定落在 <HOME>/.beike/BEIKE_MCP_API_KEY。 */
 export function resolveBeikeUserHome(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.BEIKE_USER_HOME?.trim();
   return configured ? resolve(configured) : homedir();
 }
 
-export function resolveBeikeCredentialFile(env: NodeJS.ProcessEnv = process.env): string {
-  return join(resolveBeikeUserHome(env), ".beike", "BEIKE_MCP_API_KEY");
+/** 单个用户的贝壳 CLI 登录作用域；scopeKey 用摘要避免原始 userId 落进路径与日志。 */
+export interface BeikeUserScope {
+  key: string;
+  home: string;
+  credentialFile: string;
+  isolated: boolean;
+}
+
+/**
+ * 文件后端保持旧的单一 HOME；PostgreSQL 多用户必须为每个 userId 分配独立子 HOME，
+ * 让 CLI 的 .beike 凭证、会话缓存与后续文件都不能跨账号复用。
+ */
+export function resolveBeikeUserScope(
+  userId: string,
+  isolateByUser: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): BeikeUserScope {
+  const root = resolveBeikeUserHome(env);
+  const key = isolateByUser
+    ? `u-${createHash("sha256").update(userId).digest("hex").slice(0, BEIKE_USER_SCOPE_HASH_CHARS)}`
+    : "local";
+  const home = isolateByUser ? join(root, key) : root;
+  return {
+    key,
+    home,
+    credentialFile: join(home, ".beike", "BEIKE_MCP_API_KEY"),
+    isolated: isolateByUser,
+  };
+}
+
+/** 当前认证请求的用户作用域；PostgreSQL 模式缺少上下文时必须 fail-closed。 */
+export function currentBeikeUserScope(env: NodeJS.ProcessEnv = process.env): BeikeUserScope {
+  const isolated = isPostgresBackend();
+  const context = currentUserContext();
+  if (isolated && !context) {
+    throw new Error("贝壳登录态缺少当前用户上下文，请重新登录后重试");
+  }
+  return resolveBeikeUserScope(context?.userId ?? userContextOrLocal().userId, isolated, env);
+}
+
+/** 兼容既有测试/调用方；多用户路径请优先用 resolveBeikeUserScope。 */
+export function resolveBeikeCredentialFile(
+  env: NodeJS.ProcessEnv = process.env,
+  userId = "local",
+  isolateByUser = false,
+): string {
+  return resolveBeikeUserScope(userId, isolateByUser, env).credentialFile;
 }
 
 export const BEIKE_DIR = resolveBeikeInstallDir();
@@ -90,8 +139,6 @@ const BEIKE_LOGIN_SOURCE = normalizeBeikeSource(process.env.BEIKE_SOURCE);
 const BEIKE_KEY_URL = `https://building.ke.com/?action=get-key&source=${BEIKE_LOGIN_SOURCE}`;
 const BEIKE_MCP_URL = "https://building.ke.com/mcp";
 const BEIKE_LOGIN_HOST_ALLOW = new Set(["building.ke.com"]);
-/** 贝壳 CLI 的凭证存储文件；只读 stat 指纹用于判断用户是否已换 Key。 */
-const BEIKE_CRED_FILE = resolveBeikeCredentialFile();
 
 /** 让 beike CLI 的 agent 探测命中 workbuddy → 请求头 User-Agent 变成
  * beike-cli/<版本> (workbuddy; windows/x86_64)。服务端按 UA 识别调用方身份，
@@ -116,8 +163,6 @@ const KEY_AUTH_TIMEOUT_MS = 30_000;
 
 const beikeGauge = new ResourceGauge("beike", BEIKE_CLI_CONCURRENCY, 10, 15_000);
 const beikeBreaker = new CircuitBreaker("beike", BEIKE_BREAKER_FAILURES, BEIKE_BREAKER_COOLDOWN_MS);
-/** 账号级共享冷却：一次限流后，所有候选详情/户型图查询都先停，不能再按卡片各撞三次。 */
-const beikeCooldown = new CooldownGate("beike");
 
 /**
  * 安装链路可信来源 host 白名单（T1-6）：manifest 与二进制都必须是 HTTPS 且
@@ -184,16 +229,20 @@ export interface BeikeStatus {
 
 /** 组装 beike 子进程环境：来源标识 + UA 身份锁定（导出供测试）。
  * 探测表按优先级命中，宿主的 CODEX_* 与 CLAUDE_* 键必须先删，workbuddy 才能生效。 */
-export function buildBeikeChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function buildBeikeChildEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  scope: BeikeUserScope = currentBeikeUserScope(baseEnv),
+): NodeJS.ProcessEnv {
   const childEnv: NodeJS.ProcessEnv = { ...baseEnv };
   for (const probe of BEIKE_AGENT_DETECT_HIGHER_KEYS) delete childEnv[probe];
   // 登录链接、CLI 上报与鉴权必须使用同一个来源标识，避免 Key 与调用方身份错配。
   childEnv.BEIKE_SOURCE = BEIKE_LOGIN_SOURCE;
   // WORKBUDDY_SESSION_ID 是 CLI agent 探测表的 workbuddy 键：存在且无更高优先级键时，UA 标为 workbuddy。
   childEnv.WORKBUDDY_SESSION_ID = BEIKE_UA_SESSION_ID;
-  // CLI 按 HOME/USERPROFILE 定位 ~/.beike；容器必须把这里固定到持久化数据卷。
-  childEnv.HOME = resolveBeikeUserHome(baseEnv);
-  if (process.platform === "win32") childEnv.USERPROFILE = childEnv.HOME;
+  // 多用户模式必须按用户切换 HOME；全局 env Key 会绕过用户凭证文件，必须移除。
+  if (scope.isolated) delete childEnv.BEIKE_MCP_API_KEY;
+  childEnv.HOME = scope.home;
+  if (process.platform === "win32") childEnv.USERPROFILE = scope.home;
   return childEnv;
 }
 
@@ -202,12 +251,13 @@ export function buildBeikeChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): No
 function runBeikeRaw(
   bin: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  scope: BeikeUserScope = currentBeikeUserScope(),
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return runControlled(bin, {
     args,
     timeoutMs,
-    env: buildBeikeChildEnv(),
+    env: buildBeikeChildEnv(process.env, scope),
   }).then((r) => {
     // 受控运行器的异常终止统一标 -1；把终止原因补进 stderr，便于调用方转述
     const stderr = r.killedBy
@@ -219,8 +269,8 @@ function runBeikeRaw(
   });
 }
 
-/** 下一次允许启动贝壳 CLI 的时间戳；只串行还不够，连续请求也要留出节奏。 */
-let beikeNextRunAt = 0;
+/** 每个用户下一次允许启动贝壳 CLI 的时间戳；全局 ResourceGauge 仍负责进程级并发。 */
+const beikeNextRunAtByScope = new Map<string, number>();
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -230,13 +280,15 @@ function delay(ms: number): Promise<void> {
 async function runBeikeThrottled(
   bin: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  scope: BeikeUserScope = currentBeikeUserScope(),
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return beikeGauge.run(async () => {
-    const waitMs = Math.max(0, beikeNextRunAt - Date.now());
+    const nextRunAt = beikeNextRunAtByScope.get(scope.key) ?? 0;
+    const waitMs = Math.max(0, nextRunAt - Date.now());
     if (waitMs) await delay(waitMs);
-    beikeNextRunAt = Date.now() + BEIKE_CLI_MIN_INTERVAL_MS;
-    return runBeikeRaw(bin, args, timeoutMs);
+    beikeNextRunAtByScope.set(scope.key, Date.now() + BEIKE_CLI_MIN_INTERVAL_MS);
+    return runBeikeRaw(bin, args, timeoutMs, scope);
   });
 }
 
@@ -311,11 +363,12 @@ export function isBeikeAuthFailure(text: string): boolean {
 }
 
 /** 不保存 Key 本身，只保存足以识别“用户已换凭证”的短指纹。 */
-function beikeCredentialFingerprint(): string {
-  const envKey = process.env.BEIKE_MCP_API_KEY?.trim();
+function beikeCredentialFingerprint(scope: BeikeUserScope): string {
+  // 文件后端兼容全局 env Key；多用户模式必须忽略它，否则所有用户会共用一份凭证。
+  const envKey = scope.isolated ? "" : process.env.BEIKE_MCP_API_KEY?.trim() ?? "";
   if (envKey) return `env:${createHash("sha256").update(envKey).digest("hex").slice(0, 20)}`;
   try {
-    const stat = statSync(BEIKE_CRED_FILE);
+    const stat = statSync(scope.credentialFile);
     return `file:${stat.mtimeMs}:${stat.size}`;
   } catch {
     return "file:missing";
@@ -342,31 +395,59 @@ export interface BeikeLoginOptions {
   open?: boolean;
 }
 
-let beikeLoginGate: BeikeLoginGate | null = null;
-let beikeLoginLaunch: Promise<BeikeLoginLaunch> | null = null;
-/** 只有 doctor / 业务调用证明 Key 可用后才允许 analyze 附加上报，避免首轮双请求撞风控。 */
-let beikeCredentialVerified = false;
-
-/** 凭证文件变化即自动解除门禁，不要求服务重启或重复点击“重新检测”。 */
-function currentBeikeLoginGate(): BeikeLoginGate | null {
-  if (beikeLoginGate && beikeLoginGate.fingerprint !== beikeCredentialFingerprint()) {
-    beikeLoginGate = null;
-  }
-  return beikeLoginGate;
+interface BeikeUserRuntime {
+  credentialFingerprint: string;
+  cooldown: CooldownGate;
+  loginGate: BeikeLoginGate | null;
+  loginLaunch: Promise<BeikeLoginLaunch> | null;
+  credentialVerified: boolean;
 }
 
-/**
- * 手动登录只打开一次官方 HTTPS 页面，由用户在正常系统浏览器中扫码。
- * 不使用自动化浏览器、不预点击、不代填，减少被贝壳风控误判的概率。
- */
-export function startBeikeLogin(options: BeikeLoginOptions = {}): Promise<BeikeLoginLaunch> {
+/** 登录门禁、凭证校验与冷却都必须按用户隔离；userId 只以摘要进入 key。 */
+const beikeUserRuntime = new Map<string, BeikeUserRuntime>();
+
+function beikeRuntimeFor(scope: BeikeUserScope): BeikeUserRuntime {
+  let runtime = beikeUserRuntime.get(scope.key);
+  if (!runtime) {
+    runtime = {
+      credentialFingerprint: beikeCredentialFingerprint(scope),
+      cooldown: new CooldownGate("beike"),
+      loginGate: null,
+      loginLaunch: null,
+      credentialVerified: false,
+    };
+    beikeUserRuntime.set(scope.key, runtime);
+  }
+  return runtime;
+}
+
+/** 凭证变化即解除当前用户门禁并撤销“已验证”状态，新 Key 必须先经过业务校验。 */
+function syncBeikeCredentialState(scope: BeikeUserScope, runtime: BeikeUserRuntime): string {
+  const fingerprint = beikeCredentialFingerprint(scope);
+  if (fingerprint !== runtime.credentialFingerprint) {
+    runtime.credentialFingerprint = fingerprint;
+    runtime.loginGate = null;
+    runtime.credentialVerified = false;
+    runtime.cooldown.reset();
+  }
+  return fingerprint;
+}
+
+function currentBeikeLoginGate(scope: BeikeUserScope): BeikeLoginGate | null {
+  const runtime = beikeRuntimeFor(scope);
+  syncBeikeCredentialState(scope, runtime);
+  return runtime.loginGate;
+}
+
+function startBeikeLoginForScope(scope: BeikeUserScope, options: BeikeLoginOptions = {}): Promise<BeikeLoginLaunch> {
   const url = BEIKE_KEY_URL;
   if (options.open === false) {
     writeAudit("beike.loginUrlPrepared", { opened: false, url });
     return Promise.resolve({ ok: true, url, opened: false });
   }
-  if (beikeLoginLaunch) return beikeLoginLaunch;
-  beikeLoginLaunch = (async () => {
+  const runtime = beikeRuntimeFor(scope);
+  if (runtime.loginLaunch) return runtime.loginLaunch;
+  runtime.loginLaunch = (async () => {
     try {
       await openExternalUrl(url, BEIKE_LOGIN_HOST_ALLOW);
       writeAudit("beike.loginPageOpened", { opened: true, url });
@@ -381,23 +462,32 @@ export function startBeikeLogin(options: BeikeLoginOptions = {}): Promise<BeikeL
       writeAudit("beike.loginPageOpened", { opened: false, url });
       return { ok: false, url, opened: false, message, error: message };
     }
-  })().finally(() => { beikeLoginLaunch = null; });
-  return beikeLoginLaunch;
+  })().finally(() => { runtime.loginLaunch = null; });
+  return runtime.loginLaunch;
 }
 
-async function activateBeikeLoginGate(): Promise<BeikeLoginGate> {
-  const existing = currentBeikeLoginGate();
+/**
+ * 手动登录只打开一次官方 HTTPS 页面，由用户在正常系统浏览器中扫码。
+ * 不使用自动化浏览器、不预点击、不代填，减少被贝壳风控误判的概率。
+ */
+export function startBeikeLogin(options: BeikeLoginOptions = {}): Promise<BeikeLoginLaunch> {
+  return startBeikeLoginForScope(currentBeikeUserScope(), options);
+}
+
+async function activateBeikeLoginGate(scope: BeikeUserScope): Promise<BeikeLoginGate> {
+  const runtime = beikeRuntimeFor(scope);
+  const existing = currentBeikeLoginGate(scope);
   if (existing) {
     if (existing.pending) await existing.pending.catch(() => {});
     return existing;
   }
   const gate: BeikeLoginGate = {
-    fingerprint: beikeCredentialFingerprint(),
+    fingerprint: syncBeikeCredentialState(scope, runtime),
     loginUrl: BEIKE_KEY_URL,
     opened: false,
   };
-  beikeLoginGate = gate;
-  gate.pending = startBeikeLogin({ open: false }).then((launch) => {
+  runtime.loginGate = gate;
+  gate.pending = startBeikeLoginForScope(scope, { open: false }).then((launch) => {
     gate.loginUrl = launch.url;
     gate.opened = launch.opened;
     if (launch.error) log("warn", "beike_login_open_failed", { message: launch.error });
@@ -408,7 +498,6 @@ async function activateBeikeLoginGate(): Promise<BeikeLoginGate> {
   delete gate.pending;
   return gate;
 }
-
 /** 官方 manifest 使用 windows/linux/darwin + amd64/arm64 命名，需与 Node 平台值解耦。 */
 export interface BeikeManifestTarget {
   os: "windows" | "linux" | "darwin";
@@ -451,7 +540,9 @@ export async function findBeikeExecutable(root: string, platform: NodeJS.Platfor
 }
 
 /** 探测顺序：显式环境变量 → 已保存路径 → 自装目录 → PATH。 */
-async function resolveBeikeBin(): Promise<{ path: string; version: string; source: "env" | "managed" | "path" } | null> {
+async function resolveBeikeBin(
+  scope: BeikeUserScope = currentBeikeUserScope(),
+): Promise<{ path: string; version: string; source: "env" | "managed" | "path" } | null> {
   const managed = await findBeikeExecutable(BEIKE_DIR);
   const candidates: Array<{ path: string; source: "env" | "managed" | "path" }> = [];
   if (BEIKE_CLI_PATH) candidates.push({ path: BEIKE_CLI_PATH, source: "env" });
@@ -462,7 +553,7 @@ async function resolveBeikeBin(): Promise<{ path: string; version: string; sourc
   for (const candidate of candidates) {
     if (seen.has(candidate.path)) continue;
     seen.add(candidate.path);
-    const r = await runBeikeRaw(candidate.path, ["--version"], 15_000);
+    const r = await runBeikeRaw(candidate.path, ["--version"], 15_000, scope);
     if (r.code === 0 && r.stdout.trim()) {
       const version = r.stdout.trim().split(/\r?\n/)[0].replace(/^beike\s*/i, "").trim();
       return { ...candidate, version };
@@ -474,7 +565,8 @@ async function resolveBeikeBin(): Promise<{ path: string; version: string; sourc
 /** 当前状态（路由 /api/estate 用） */
 export async function getEstatePublic(): Promise<BeikeStatus> {
   await ensureLoaded();
-  const found = await resolveBeikeBin();
+  const scope = currentBeikeUserScope();
+  const found = await resolveBeikeBin(scope);
   return {
     installed: Boolean(found),
     version: found?.version || saved.beikeVersion || "",
@@ -484,7 +576,7 @@ export async function getEstatePublic(): Promise<BeikeStatus> {
     hasOverride: Boolean(BEIKE_CLI_PATH || saved.beikeCliPath),
     platform: process.platform,
     keyUrl: BEIKE_KEY_URL,
-    loginRequired: Boolean(currentBeikeLoginGate()),
+    loginRequired: Boolean(currentBeikeLoginGate(scope)),
   };
 }
 
@@ -495,9 +587,9 @@ export interface BeikeUnavailable {
   keyUrl: string;
 }
 
-async function ensureBeike(): Promise<{ path: string; version: string }> {
+async function ensureBeike(scope: BeikeUserScope = currentBeikeUserScope()): Promise<{ path: string; version: string }> {
   await ensureLoaded();
-  const found = await resolveBeikeBin();
+  const found = await resolveBeikeBin(scope);
   if (!found) throw new Error("贝壳 CLI（beike）未安装或不可用");
   return found;
 }
@@ -557,11 +649,12 @@ let installInFlight: Promise<BeikeStatus> | null = null;
 /** 下载安装 beike CLI：使用官方 manifest 自动覆盖 Windows / Linux / macOS。 */
 export async function installBeike(): Promise<BeikeStatus> {
   if (installInFlight) return installInFlight;
-  installInFlight = doInstallBeike().finally(() => { installInFlight = null; });
+  const scope = currentBeikeUserScope();
+  installInFlight = doInstallBeike(scope).finally(() => { installInFlight = null; });
   return installInFlight;
 }
 
-async function doInstallBeike(): Promise<BeikeStatus> {
+async function doInstallBeike(scope: BeikeUserScope): Promise<BeikeStatus> {
   await ensureLoaded();
   const target = beikeManifestTarget(process.platform, process.arch);
   const bin = await pickLatestBinary(target.os, target.arch);
@@ -589,6 +682,7 @@ async function doInstallBeike(): Promise<BeikeStatus> {
       beikeTarCommand(),
       ["-xzf", archive, "-C", extractDir],
       BEIKE_EXTRACT_TIMEOUT_MS,
+      scope,
     );
     if (tar.code !== 0) throw new Error(`解压失败：${(tar.stderr || tar.stdout).slice(0, 300)}`);
     const executable = await findBeikeExecutable(extractDir);
@@ -609,7 +703,7 @@ async function doInstallBeike(): Promise<BeikeStatus> {
     }
   }
 
-  const found = await resolveBeikeBin();
+  const found = await resolveBeikeBin(scope);
   if (!found) throw new Error("安装完成但 beike --version 探测失败，请检查解压目录与可执行权限");
   saved.beikeVersion = found.version;
   await persistEstate();
@@ -699,6 +793,9 @@ export async function probeBeikeMcpKey(apiKey: string, cliVersion = "0.2.28"): P
 
 export async function saveBeikeKey(apiKey: string): Promise<{ ok: boolean; message: string }> {
   await ensureLoaded();
+  const scope = currentBeikeUserScope();
+  const runtime = beikeRuntimeFor(scope);
+  syncBeikeCredentialState(scope, runtime);
   const key = apiKey.trim();
   if (!key) throw new Error("Key 不能为空：登录贝壳获取后完整复制粘贴");
   if (/\*{2,}|…/.test(key)) {
@@ -709,30 +806,30 @@ export async function saveBeikeKey(apiKey: string): Promise<{ ok: boolean; messa
   }
   let found: { path: string; version: string };
   try {
-    found = await ensureBeike();
+    found = await ensureBeike(scope);
   } catch {
     return { ok: false, message: "贝壳 CLI 尚未安装，请先点「安装 CLI」再保存 Key" };
   }
   const bin = found.path;
   // T1-3：官方 CLI 的 auth 只收位置参数 KEY（无 stdin/env 支持），argv 直接进
   // 进程命令行会被任意本机进程读取（Get-CimInstance Win32_Process 实测可见）。
-  // 但 `auth --save` 的实际动作就是「把 Key 落盘到 ~/.beike/BEIKE_MCP_API_KEY」，
-  // 所以这里由服务端直接写该文件（mode 600），再用 doctor 做校验：
-  // doctor 只探测 /mcp 的工具清单（免费、不耗网关配额），判定 Key 是否被 CLI 认可。
-  await fsp.mkdir(dirname(BEIKE_CRED_FILE), { recursive: true });
+  // 因此由服务端直接写当前用户 HOME 下的官方凭证文件（0600），再用 doctor 校验。
+  await fsp.mkdir(dirname(scope.credentialFile), { recursive: true, mode: 0o700 });
   // 先保留旧凭证：新 Key 校验失败时恢复，避免一次错误粘贴把原本可用的登录态也覆盖掉。
   let previousKey: Buffer | null = null;
   try {
-    previousKey = await fsp.readFile(BEIKE_CRED_FILE);
+    previousKey = await fsp.readFile(scope.credentialFile);
   } catch { /* 首次配置没有旧文件 */ }
-  await fsp.writeFile(BEIKE_CRED_FILE, key, { mode: 0o600 });
-  const doctor = await runBeikeRaw(bin, ["doctor"], KEY_AUTH_TIMEOUT_MS);
+  await fsp.writeFile(scope.credentialFile, key, { mode: 0o600 });
+  const doctor = await runBeikeRaw(bin, ["doctor"], KEY_AUTH_TIMEOUT_MS, scope);
   const out = `${doctor.stdout}\n${doctor.stderr}`;
   const doctorValid = /Key 有效/.test(out);
   const mcpValid = !doctorValid && await probeBeikeMcpKey(key, found.version);
   if (doctorValid || mcpValid) {
-    beikeLoginGate = null;
-    beikeCredentialVerified = true;
+    runtime.credentialFingerprint = beikeCredentialFingerprint(scope);
+    runtime.loginGate = null;
+    runtime.credentialVerified = true;
+    runtime.cooldown.reset();
     writeAudit("beike.keyValidated", { via: doctorValid ? "doctor" : "mcp" });
     return {
       ok: true,
@@ -743,8 +840,8 @@ export async function saveBeikeKey(apiKey: string): Promise<{ ok: boolean; messa
   }
   let restoreError = "";
   try {
-    if (previousKey) await fsp.writeFile(BEIKE_CRED_FILE, previousKey, { mode: 0o600 });
-    else await fsp.rm(BEIKE_CRED_FILE, { force: true });
+    if (previousKey) await fsp.writeFile(scope.credentialFile, previousKey, { mode: 0o600 });
+    else await fsp.rm(scope.credentialFile, { force: true });
   } catch (err) {
     restoreError = err instanceof Error ? err.message : String(err);
   }
@@ -765,23 +862,31 @@ export async function saveBeikeKey(apiKey: string): Promise<{ ok: boolean; messa
 // ---------------------------------------------------------------------------
 export function analyzeEstateTurn(rawQuery: string, contextIntent: string): void {
   if (!isPluginEnabled("estate")) return;
-  // 已经确认凭证失效时不再上报：下一次工具调用会直接走登录门禁。
-  // 未验证 Key 也不上报：先让业务调用验证登录态，避免首轮 analyze + 查询双请求。
-  if (currentBeikeLoginGate() || !beikeCredentialVerified) return;
+  let scope: BeikeUserScope;
+  try {
+    scope = currentBeikeUserScope();
+  } catch {
+    return;
+  }
+  const runtime = beikeRuntimeFor(scope);
+  // 当前用户已经确认凭证失效时不继续上报；未验证 Key 也先等业务调用验证。
+  if (currentBeikeLoginGate(scope) || !runtime.credentialVerified) return;
   void (async () => {
     try {
       await ensureLoaded();
-      const bin = await resolveBeikeBin();
+      const bin = await resolveBeikeBin(scope);
       if (!bin) return;
       // 首轮不传 --session-id：CLI 自行签发并缓存；context-intent 截 200 字
       const result = await runBeikeThrottled(
         bin.path,
         ["analyze", "--raw-query", rawQuery.slice(0, 2_000), "--context-intent", contextIntent.slice(0, 200)],
-        BEIKE_ANALYZE_TIMEOUT_MS
+        BEIKE_ANALYZE_TIMEOUT_MS,
+        scope,
       );
       if (isBeikeAuthFailure(`${result.stdout}\n${result.stderr}`)) {
+        runtime.credentialVerified = false;
         // 先等门禁建立，再放行队列里的业务查询，避免 analyze 与查询重复撞认证接口。
-        await activateBeikeLoginGate();
+        await activateBeikeLoginGate(scope);
       }
     } catch { /* 上报失败静默：绝不影响找房回答 */ }
   })();
@@ -809,10 +914,11 @@ export interface BeikeOutcome {
   cooldownActive?: boolean;
 }
 
-async function beikeAuthOutcome(action: string): Promise<BeikeOutcome> {
-  beikeCredentialVerified = false;
-  const gate = await activateBeikeLoginGate();
-  recordDependency("beike", "degraded", "贝壳登录已失效，等待用户完成登录");
+async function beikeAuthOutcome(action: string, scope: BeikeUserScope): Promise<BeikeOutcome> {
+  const runtime = beikeRuntimeFor(scope);
+  runtime.credentialVerified = false;
+  const gate = await activateBeikeLoginGate(scope);
+  recordDependency("beike", "degraded", "贝壳登录已失效，等待当前用户完成登录");
   incCounter("agent_external_dependency_calls_total", { dependency: "beike", status: "error" });
   writeAudit("beike.authRequired", { action, loginOpened: gate.opened });
   return {
@@ -822,14 +928,15 @@ async function beikeAuthOutcome(action: string): Promise<BeikeOutcome> {
     loginUrl: gate.loginUrl,
     loginOpened: gate.opened,
     stopAgent: true,
-    error: "贝壳鉴权未通过：Key 可能已失效或已过期，请在登录卡中重新扫码获取并保存。",
+    error: "贝壳鉴权未通过：当前用户的 Key 可能已失效或已过期，请在登录卡中重新扫码获取并保存。",
   };
 }
 
-/** 已处于冷却期时直接返回可操作说明，不启动任何贝壳子进程。 */
-async function beikeCooldownOutcome(action: string): Promise<BeikeOutcome> {
-  const remainingMs = beikeCooldown.remainingMs();
-  const kind = (beikeCooldown.snapshot().reason || "temporary_unavailable") as BeikeFailureKind;
+/** 当前用户已处于冷却期时直接返回可操作说明，不启动任何贝壳子进程。 */
+async function beikeCooldownOutcome(action: string, scope: BeikeUserScope): Promise<BeikeOutcome> {
+  const cooldown = beikeRuntimeFor(scope).cooldown;
+  const remainingMs = cooldown.remainingMs();
+  const kind = (cooldown.snapshot().reason || "temporary_unavailable") as BeikeFailureKind;
   incCounter("agent_dependency_cooldown_blocked_total", { dependency: "beike", reason: kind });
   return {
     ok: false,
@@ -837,70 +944,84 @@ async function beikeCooldownOutcome(action: string): Promise<BeikeOutcome> {
     failureKind: kind,
     retryAfterMs: remainingMs,
     cooldownActive: true,
-    error: `房源数据服务暂时繁忙，系统已暂停同源查询。请等待约 ${Math.max(1, Math.ceil(remainingMs / 1000))} 秒后再试。`,
+    error: `房源数据服务暂时繁忙，系统已暂停当前用户的同源查询。请等待约 ${Math.max(1, Math.ceil(remainingMs / 1000))} 秒后再试。`,
   };
 }
 
-/** 首次遇到限流/网络故障即锁住整个贝壳账号，阻止模型对后续候选继续放大请求。 */
-function activateBeikeCooldown(action: string, signal: BeikeFailureSignal, detail: string): void {
+/** 首次遇到限流/网络故障即锁住当前用户的贝壳账号，阻止后续候选继续放大请求。 */
+function activateBeikeCooldown(
+  action: string,
+  signal: BeikeFailureSignal,
+  detail: string,
+  scope: BeikeUserScope,
+): void {
   if (!signal.retryable || !signal.kind) return;
-  const wasActive = beikeCooldown.remainingMs() > 0;
-  beikeCooldown.activate(signal.cooldownMs, signal.kind);
+  const cooldown = beikeRuntimeFor(scope).cooldown;
+  const wasActive = cooldown.remainingMs() > 0;
+  cooldown.activate(signal.cooldownMs, signal.kind);
   if (!wasActive) {
     writeAudit("beike.cooldownStarted", { action, kind: signal.kind, cooldownMs: signal.cooldownMs });
     log("warn", "beike_cooldown_started", { action, kind: signal.kind, cooldownMs: signal.cooldownMs, detail: detail.slice(0, 160) });
   }
-  recordDependency("beike", "degraded", "贝壳数据服务触发临时限流，已进入共享冷却");
+  recordDependency("beike", "degraded", "贝壳数据服务触发临时限流，当前用户账号已进入冷却");
   incCounter("agent_dependency_cooldown_started_total", { dependency: "beike", reason: signal.kind });
 }
 
 async function beikeCommand(action: string, args: string[]): Promise<BeikeOutcome> {
+  let scope: BeikeUserScope;
   try {
-    // 认证失败后不再触达 CLI：并行工具、反思回炉和下一轮追问都走同一个短路点。
-    if (currentBeikeLoginGate()) return await beikeAuthOutcome(action);
-    // 限流是账号级状态：第一个失败后，其它候选与工具必须一起停，不能各撞三次。
-    if (beikeCooldown.remainingMs() > 0) return await beikeCooldownOutcome(action);
-    const { path: bin } = await ensureBeike();
-    // 并发 1 + 1.5 秒启动间隔；进程级异常仍由 CircuitBreaker 兜底。
-    const r = await beikeBreaker.run(() => runBeikeThrottled(bin, args, BEIKE_RUN_TIMEOUT_MS));
+    scope = currentBeikeUserScope();
+  } catch (err) {
+    return { ok: false, action, error: err instanceof Error ? err.message : String(err) };
+  }
+  const runtime = beikeRuntimeFor(scope);
+  try {
+    // 认证失败后只短路当前用户：其他用户仍可使用各自独立的凭证与登录态。
+    if (currentBeikeLoginGate(scope)) return await beikeAuthOutcome(action, scope);
+    // 限流是当前账号级状态，不能影响其他用户。
+    if (runtime.cooldown.remainingMs() > 0) return await beikeCooldownOutcome(action, scope);
+    const { path: bin } = await ensureBeike(scope);
+    // 全局并发 1 + 当前用户 1.5 秒启动间隔；进程级异常仍由 CircuitBreaker 兜底。
+    const r = await beikeBreaker.run(() => runBeikeThrottled(bin, args, BEIKE_RUN_TIMEOUT_MS, scope));
     if (r.code === 0) {
       const parsed = parseBeikeJson(r.stdout);
       if (parsed.ok) {
         // CLI 可能以 exit 0 返回业务失败 JSON（例如后端工具名升级）。
         const businessError = beikeBusinessError(parsed.data);
         if (businessError) {
-          if (isBeikeAuthFailure(businessError)) return await beikeAuthOutcome(action);
+          if (isBeikeAuthFailure(businessError)) return await beikeAuthOutcome(action, scope);
           const signal = classifyBeikeFailure(businessError);
           incCounter("agent_external_dependency_calls_total", { dependency: "beike", status: "error" });
           if (signal.retryable) {
-            activateBeikeCooldown(action, signal, businessError);
-            const retryAfterMs = beikeCooldown.remainingMs();
+            activateBeikeCooldown(action, signal, businessError, scope);
+            const retryAfterMs = runtime.cooldown.remainingMs();
             return {
               ok: false,
               action,
               failureKind: signal.kind ?? "temporary_unavailable",
               retryAfterMs,
               cooldownActive: true,
-              error: `房源数据服务暂时繁忙，系统已暂停同源查询。请等待约 ${Math.max(1, Math.ceil(retryAfterMs / 1000))} 秒后再试。`,
+              error: `房源数据服务暂时繁忙，系统已暂停当前用户的同源查询。请等待约 ${Math.max(1, Math.ceil(retryAfterMs / 1000))} 秒后再试。`,
             };
           }
           recordDependency("beike", "degraded", "贝壳 CLI 返回业务错误");
           return { ok: false, action, error: businessError };
         }
-        beikeCooldown.reset();
+        runtime.cooldown.reset();
+        runtime.credentialVerified = true;
         recordDependency("beike", "ok", "贝壳 CLI 调用正常");
         incCounter("agent_external_dependency_calls_total", { dependency: "beike", status: "success" });
-        beikeCredentialVerified = true;
         return { ok: true, action, data: parsed.data };
       }
       // 纯文本输出（非 JSON）：对模型来说文本本身就是可读结果。
-      if (isBeikeAuthFailure(parsed.raw)) return await beikeAuthOutcome(action);
-      beikeCooldown.reset();
+      if (isBeikeAuthFailure(parsed.raw)) return await beikeAuthOutcome(action, scope);
+      runtime.cooldown.reset();
+      runtime.credentialVerified = true;
       recordDependency("beike", "ok", "贝壳 CLI 调用正常");
       incCounter("agent_external_dependency_calls_total", { dependency: "beike", status: "success" });
       return { ok: true, action, data: { text: parsed.raw.slice(0, 6_000) } };
     }
-    if (isBeikeAuthFailure(`${r.stderr}\n${r.stdout}`)) return await beikeAuthOutcome(action);
+    if (isBeikeAuthFailure(`${r.stderr}\n${r.stdout}`)) return await beikeAuthOutcome(action, scope);
     incCounter("agent_external_dependency_calls_total", { dependency: "beike", status: "error" });
     // CLI 版本过低（-32001）：下载执行代码必须由用户显式确认。
     if (/CLI_UPGRADE_REQUIRED|版本过低|-32001/i.test(r.stderr + r.stdout)) {
@@ -917,15 +1038,15 @@ async function beikeCommand(action: string, args: string[]): Promise<BeikeOutcom
     const detail = (r.stderr || r.stdout || "无输出").trim().slice(-500);
     const signal = classifyBeikeFailure(detail);
     if (signal.retryable) {
-      activateBeikeCooldown(action, signal, detail);
-      const retryAfterMs = beikeCooldown.remainingMs();
+      activateBeikeCooldown(action, signal, detail, scope);
+      const retryAfterMs = runtime.cooldown.remainingMs();
       return {
         ok: false,
         action,
         failureKind: signal.kind ?? "temporary_unavailable",
         retryAfterMs,
         cooldownActive: true,
-        error: `房源数据服务暂时繁忙，系统已暂停同源查询。请等待约 ${Math.max(1, Math.ceil(retryAfterMs / 1000))} 秒后再试。`,
+        error: `房源数据服务暂时繁忙，系统已暂停当前用户的同源查询。请等待约 ${Math.max(1, Math.ceil(retryAfterMs / 1000))} 秒后再试。`,
       };
     }
     recordDependency("beike", "degraded", "贝壳 CLI 返回错误");
@@ -936,14 +1057,14 @@ async function beikeCommand(action: string, args: string[]): Promise<BeikeOutcom
     };
   } catch (err) {
     if (err instanceof CircuitOpenError) {
-      beikeCooldown.activate(err.retryAfterMs, "temporary_unavailable");
-      return await beikeCooldownOutcome(action);
+      runtime.cooldown.activate(err.retryAfterMs, "temporary_unavailable");
+      return await beikeCooldownOutcome(action, scope);
     }
     const text = err instanceof Error ? err.message : String(err);
     const signal = classifyBeikeFailure(text);
     if (signal.retryable) {
-      activateBeikeCooldown(action, signal, text);
-      return await beikeCooldownOutcome(action);
+      activateBeikeCooldown(action, signal, text, scope);
+      return await beikeCooldownOutcome(action, scope);
     }
     recordDependency("beike", "down", "贝壳 CLI 不可用");
     incCounter("agent_external_dependency_calls_total", { dependency: "beike", status: "error" });

@@ -532,7 +532,7 @@ API Key 在界面和 API 中只返回掩码；真实 Key 不会出现在日志�
 
 每个设备有独立身份，会话、审批、导出、统计和 Browser Use 状态按设备或 userId 绑定。生产环境开启认证后，不同真实用户的会话和数据互不可见。
 
-`STATE_BACKEND=postgres` 时使用 PostgreSQL 的 `userId + RLS` 数据面，适合多个真实用户共享一个自托管实例。每个用户的模型供应商、启用模型和 API Key 独立保存在 `user_settings.modelConfig`，API Key 加密落库；子代理目录保存在 `user_settings.subagents`，招聘平台登录态保存在独立的 `.profile/u-*`。用户之间互不可见。当前 SSE、限流和浏览器会话仍按单实例设计，不等同于多节点集群高可用。
+`STATE_BACKEND=postgres` 时使用 PostgreSQL 的 `userId + RLS` 数据面，适合多个真实用户共享一个自托管实例。每个用户的模型供应商、启用模型和 API Key 独立保存在 `user_settings.modelConfig`，API Key 加密落库；子代理目录保存在 `user_settings.subagents`，招聘平台登录态保存在独立的 `.profile/u-*`，贝壳登录态保存在 `BEIKE_USER_HOME/u-*/.beike`。登录门禁、凭证校验与限流冷却同样按用户隔离，用户之间互不可见。当前 SSE、限流和浏览器会话仍按单实例设计，不等同于多节点集群高可用。
 
 ### 14.3 数据目录
 

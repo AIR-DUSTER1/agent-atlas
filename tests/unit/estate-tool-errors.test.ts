@@ -15,12 +15,15 @@ import {
   beikeManifestTarget,
   beikeTarCommand,
   buildBeikeChildEnv,
+  currentBeikeUserScope,
+  houseSearch,
   findBeikeExecutable,
   isBeikeAuthFailure,
   normalizeBeikeSource,
   probeBeikeMcpKey,
   resolveBeikeCredentialFile,
   resolveBeikeInstallDir,
+  resolveBeikeUserScope,
   resolveBeikeUserHome,
 } from "../../src/server/estate.js";
 import { createBeikeInstallCoordinator } from "../../src/server/estate-install-job.js";
@@ -30,6 +33,7 @@ import { buildStaticMapUrl, parseStaticMapQuery } from "../../src/server/map-sta
 import { readClientIndexHtml } from "../helpers/client-html.js";
 import { buildEstateSearchQuery, inferEstateSearchScope } from "../../src/tools-estate.js";
 import { CooldownGate } from "../../src/server/runtime/cooldown-gate.js";
+import { runWithUserContext } from "../../src/server/middleware/user-context.js";
 
 test("房产搜索把锚点与半径结构化拼入查询，不被邻近板块替代", () => {
   assert.equal(buildEstateSearchQuery("两室 出租 2000-3000元", "左岸风度", 3), "左岸风度附近3公里内 两室 出租 2000-3000元");
@@ -119,8 +123,11 @@ test("贝壳 CLI 查询串行限速，认证失败后熔断冷却", async () => 
   assert.match(source, /BEIKE_BREAKER_FAILURES = 2/);
   assert.match(source, /BEIKE_BREAKER_COOLDOWN_MS = 60_000/);
   assert.match(source, /runBeikeThrottled\(/);
-  assert.match(source, /!beikeCredentialVerified\) return/);
-  assert.match(source, /beikeCredentialVerified = true/);
+  assert.match(source, /const beikeUserRuntime = new Map/);
+  assert.match(source, /const beikeNextRunAtByScope = new Map/);
+  assert.match(source, /!runtime\.credentialVerified\) return/);
+  assert.match(source, /runtime\.credentialVerified = true/);
+  assert.match(source, /currentBeikeLoginGate\(scope\)/);
 });
 
 test("贝壳 Key 在 CLI doctor 误报时由 MCP tools/list 复验", async () => {
@@ -168,17 +175,17 @@ test("贝壳登录只使用系统浏览器且一次点击只打开一次", async
     readFile(new URL("../../src/client/views/estate/estate-panel-vue.vue", import.meta.url), "utf8"),
     readClientIndexHtml(),
   ]);
-  const start = source.slice(
-    source.indexOf("export function startBeikeLogin"),
-    source.indexOf("async function activateBeikeLoginGate"),
-  );
-  assert.match(source, /startBeikeLogin\(\{ open: false \}\)/);
+  const startAt = source.indexOf("function startBeikeLoginForScope");
+  const endAt = source.indexOf("export function startBeikeLogin", startAt);
+  assert.ok(startAt >= 0 && endAt > startAt, "必须能定位用户作用域的登录实现");
+  const start = source.slice(startAt, endAt);
+  assert.match(source, /startBeikeLoginForScope\(scope, \{ open: false \}\)/);
   assert.match(source, /beike\.loginUrlPrepared/);
   assert.match(start, /const url = BEIKE_KEY_URL/);
   assert.equal((start.match(/openExternalUrl\(/g) || []).length, 1);
   assert.doesNotMatch(start, /\["login"\]|playwright-core|loginBeikeInManagedBrowser/);
   assert.match(source, /BEIKE_LOGIN_SOURCE = normalizeBeikeSource\(process\.env\.BEIKE_SOURCE\)/);
-  assert.match(source, /env: buildBeikeChildEnv\(\)/);
+  assert.match(source, /buildBeikeChildEnv\(process\.env, scope\)/);
   assert.doesNotMatch(source, /beike_skill/);
   // 登录链接的 source 由后端 keyUrl 统一提供（回退 workbuddy），前端不再写死 source=unknown
   assert.doesNotMatch(client + vue, /source=unknown/);
@@ -266,6 +273,40 @@ test("贝壳子进程 HOME 指向持久化目录，确保容器内 Key 不落到
   assert.equal(env.WORKBUDDY_SESSION_ID, "estate-workbench");
 });
 
+test("PostgreSQL 模式贝壳登录态按用户隔离到独立 CLI HOME 与凭证文件", async () => {
+  const root = await mkdtemp(join(tmpdir(), "beike-user-home-"));
+  const previousBackend = process.env.STATE_BACKEND;
+  process.env.STATE_BACKEND = "postgres";
+  try {
+    const baseEnv = { BEIKE_USER_HOME: root, BEIKE_MCP_API_KEY: "global-shared-key" };
+    assert.throws(() => currentBeikeUserScope(baseEnv), /缺少当前用户上下文/, "PostgreSQL 模式不得回退到共享 local 作用域");
+    const denied = await houseSearch("rent", "青岛", "测试");
+    assert.equal(denied.ok, false, "缺少用户上下文时工具必须 fail-closed");
+    assert.match(denied.error || "", /缺少当前用户上下文/);
+    const a = runWithUserContext({ userId: "user-a", deviceId: "device-a", role: "member" }, () =>
+      currentBeikeUserScope(baseEnv));
+    const b = runWithUserContext({ userId: "user-b", deviceId: "device-b", role: "member" }, () =>
+      currentBeikeUserScope(baseEnv));
+    const legacy = resolveBeikeUserScope("local", false, baseEnv);
+
+    assert.notEqual(a.home, b.home, "不同用户必须使用不同 CLI HOME");
+    assert.notEqual(a.credentialFile, b.credentialFile, "不同用户不得共享贝壳 Key 文件");
+    assert.match(a.home, /[\\/]u-[a-f0-9]{32}$/);
+    assert.doesNotMatch(a.home, /user-a/, "目录名不得直接落原始 userId");
+    assert.equal(a.credentialFile, join(a.home, ".beike", "BEIKE_MCP_API_KEY"));
+    assert.equal(legacy.home, root, "文件后端继续兼容旧的单一 HOME");
+
+    const isolatedEnv = buildBeikeChildEnv(baseEnv, a);
+    assert.equal(isolatedEnv.HOME, a.home);
+    assert.equal("BEIKE_MCP_API_KEY" in isolatedEnv, false, "多用户子进程不得继承全局 Key");
+    const legacyEnv = buildBeikeChildEnv(baseEnv, legacy);
+    assert.equal(legacyEnv.BEIKE_MCP_API_KEY, "global-shared-key", "文件后端保留 env Key 兼容");
+  } finally {
+    if (previousBackend === undefined) delete process.env.STATE_BACKEND;
+    else process.env.STATE_BACKEND = previousBackend;
+    await rm(root, { recursive: true, force: true });
+  }
+});
 test("自装目录可在嵌套路径中找到 Unix beike 与 Windows beike.exe", async () => {
   const root = await mkdtemp(join(tmpdir(), "beike-executable-"));
   try {
@@ -292,6 +333,7 @@ test("房产面板不再限定 Windows，并提示 Linux/macOS 与 BEIKE_CLI_PAT
 ${vue}`;
   assert.doesNotMatch(combined, /仅支持 Windows/);
   assert.match(combined, /当前平台的官方二进制/);
+  assert.match(combined, /当前用户隔离/);
   assert.match(combined, /Linux \/ macOS/);
   assert.match(combined, /BEIKE_CLI_PATH/);
 });
@@ -304,10 +346,11 @@ test("保存 Key 的失败原因完整展示，不回退成未知错误", async 
   ]);
   assert.match(client + vue, /message\?: string; error\?: string/);
   assert.match(vue, /res\.message \|\| res\.error/);
+  assert.match(vue, /仅写当前用户贝壳凭证文件/);
   assert.match(route, /error: r\.message/);
   const estate = await readFile(new URL("../../src/server/estate.ts", import.meta.url), "utf8");
-  assert.match(estate, /previousKey = await fsp\.readFile/);
-  assert.match(estate, /fsp\.writeFile\(BEIKE_CRED_FILE, previousKey/);
+  assert.match(estate, /previousKey = await fsp\.readFile\(scope\.credentialFile\)/);
+  assert.match(estate, /fsp\.writeFile\(scope\.credentialFile, previousKey/);
   assert.match(estate, /probeBeikeMcpKey\(key, found\.version\)/);
   assert.match(estate, /method: "tools\/list"/);
   // 跨客户端复用的提示文案已按需求移除：错误只说「重新扫码」，不引导换客户端

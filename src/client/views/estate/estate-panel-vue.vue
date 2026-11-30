@@ -180,7 +180,7 @@ function close(): void {
   <AntdvProvider>
   <div id="estate-modal" role="dialog" aria-modal="true" aria-labelledby="estate-title">
     <h2 id="estate-title"><i class="ui-icon" data-icon="House" aria-hidden="true"></i> 房产数据源（贝壳官方 AI）</h2>
-    <p class="settings-sub">房源检索 / 板块评测 / 户型图 / 行情来自贝壳官方 <code>beike</code> 命令行工具（本地子进程，无 npm 依赖）。首次使用：安装 CLI → 浏览器登录 → 保存页面显示的 Key</p>
+    <p class="settings-sub">房源检索 / 板块评测 / 户型图 / 行情来自贝壳官方 <code>beike</code> 命令行工具（本地子进程，无 npm 依赖）。首次使用：安装 CLI → 浏览器登录 → 保存页面显示的 Key；多用户部署下登录凭证按当前用户隔离</p>
 
     <div class="field-label">第一步 · 安装贝壳 CLI</div>
     <div id="estate-status" class="estate-status" :class="status1Kind">{{ status1Text || "探测中…" }}</div>
@@ -192,7 +192,7 @@ function close(): void {
     </div>
     <p class="settings-note">安装会按官方 manifest 选择当前平台的二进制并做 sha256 校验：Windows 为 <code>beike.exe</code>，Linux / macOS 为 <code>beike</code>。默认写入 <code>.setting/beike/</code>；容器使用持久化目录。也可通过 <code>BEIKE_CLI_PATH</code> 或系统 PATH 使用已授权版本。</p>
 
-    <div class="field-label ext-head">第二步 · 保存授权 Key <em class="key-state">贝壳本地凭证，agentatlas 不落盘不回显</em></div>
+    <div class="field-label ext-head">第二步 · 保存授权 Key <em class="key-state">仅写当前用户贝壳凭证文件，不进入配置、不通过接口回显</em></div>
     <p class="settings-note" style="margin-top:0;">
       1. 在浏览器登录贝壳账号：<a id="estate-key-link" :href="keyHref || 'https://building.ke.com/?action=get-key&source=workbuddy'" target="_blank" rel="noopener">building.ke.com · 获取 Key</a><br>
       2. 登录成功后点击页面里 Key 右侧的「复制」按钮（页面显示的是掩码，不要手动选中掩码文本）<br>
