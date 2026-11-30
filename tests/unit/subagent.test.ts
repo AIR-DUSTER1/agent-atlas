@@ -18,9 +18,33 @@ import { generalProfile } from "../../src/agent/general.js";
 import { createTeamTools } from "../../src/tools-team.js";
 import { buildDelegationCatalog } from "../../src/delegation-catalog.js";
 import { defaultModelRuntime } from "../../src/model-runtime.js";
-import { resetSubagentStateForTests } from "../../src/subagent-state.js";
+import {
+  configureSubagentUserIsolation, DEFAULT_SUBAGENTS, getSubagentSnapshot,
+  replaceSubagentStateForServer, resetSubagentStateForTests,
+} from "../../src/subagent-state.js";
 import type { AgentProfile } from "../../src/agent/profile.js";
 import type { WorkflowChatModel } from "../../src/agent/workflow.js";
+
+test("用户子代理目录隔离：一个用户的自定义目录不会出现在另一个用户", () => {
+  resetSubagentStateForTests();
+  try {
+    configureSubagentUserIsolation(true);
+    const userA = structuredClone(DEFAULT_SUBAGENTS[0]!);
+    userA.id = "user-a-only";
+    userA.name = "A 的专用子代理";
+    replaceSubagentStateForServer([userA], "user-a");
+
+    assert.ok(getSubagentSnapshot("user-a").some((agent) => agent.id === "user-a-only"));
+    assert.equal(getSubagentSnapshot("user-b").some((agent) => agent.id === "user-a-only"), false);
+    assert.deepEqual(
+      getSubagentSnapshot("user-b").map((agent) => agent.id),
+      DEFAULT_SUBAGENTS.map((agent) => agent.id),
+      "未加载的用户只能看到安全默认种子",
+    );
+  } finally {
+    resetSubagentStateForTests();
+  }
+});
 
 const TEST_PROFILE: AgentProfile = {
   id: "general",

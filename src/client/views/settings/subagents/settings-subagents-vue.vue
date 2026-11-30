@@ -11,7 +11,7 @@
   - 领域提示词按下拉实际取值透传（曾硬编码只认 estate 的坑不复现）。
 -->
 <script setup lang="ts">
-import { Button, Checkbox, Input, Select, Switch } from "antdv-next";
+import { Button, Checkbox, Input, Select, Switch, TabPane, Tabs } from "antdv-next";
 import { computed, onUnmounted, ref } from "vue";
 import AntdvProvider from "../../../ui/antdv-provider.vue";
 import { onMounted } from "vue";
@@ -94,6 +94,10 @@ const filterCounts = computed<Record<SubagentFilter, number>>(() => ({
   enabled: stats.value.enabled,
   disabled: stats.value.disabled,
 }));
+
+function setActiveFilter(key: string): void {
+  if (key === "all" || key === "enabled" || key === "disabled") activeFilter.value = key;
+}
 
 const providers = computed(() => store.config?.providers ?? []);
 const selectedProviderModels = computed(() =>
@@ -404,8 +408,31 @@ const invalidModel = ref("");
       <i class="ui-icon" data-icon="Search" aria-hidden="true"></i>
       <Input id="subagent-search" v-model:value="searchTerm" type="search" autocomplete="off" placeholder="搜索名称、用途或 ID" aria-label="搜索子代理" />
     </label>
-    <div class="subagents-filters" role="group" aria-label="筛选子代理">
-      <Button v-for="tab in (['all', 'enabled', 'disabled'] as const)" :key="tab" class="subagents-filter-tab" :class="{ active: activeFilter === tab }" :data-subagent-filter="tab" :aria-pressed="String(activeFilter === tab)" @click="activeFilter = tab">{{ tab === "all" ? "全部" : tab === "enabled" ? "已启用" : "已停用" }} <span :data-subagent-count="tab">{{ filterCounts[tab] }}</span></Button>
+    <div class="subagents-filters">
+      <Tabs
+        :active-key="activeFilter"
+        class="subagents-filter-tabs"
+        size="small"
+        aria-label="筛选子代理"
+        :styles="{ header: { margin: 0 }, content: { display: 'none' } }"
+        @change="setActiveFilter"
+      >
+        <TabPane key="all">
+          <template #tab>
+            <span class="subagents-filter-label" data-subagent-filter="all">全部 <span class="subagents-tab-count" data-subagent-count="all">{{ filterCounts.all }}</span></span>
+          </template>
+        </TabPane>
+        <TabPane key="enabled">
+          <template #tab>
+            <span class="subagents-filter-label" data-subagent-filter="enabled">已启用 <span class="subagents-tab-count" data-subagent-count="enabled">{{ filterCounts.enabled }}</span></span>
+          </template>
+        </TabPane>
+        <TabPane key="disabled">
+          <template #tab>
+            <span class="subagents-filter-label" data-subagent-filter="disabled">已停用 <span class="subagents-tab-count" data-subagent-count="disabled">{{ filterCounts.disabled }}</span></span>
+          </template>
+        </TabPane>
+      </Tabs>
     </div>
   </div>
 

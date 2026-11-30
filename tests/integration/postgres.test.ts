@@ -154,3 +154,69 @@ test("PostgreSQL 模型供应商按用户隔离且 API Key 加密落库", { skip
     }
   }
 });
+
+test("PostgreSQL 子代理配置按用户隔离", { skip: !enabled }, async () => {
+  process.env.STATE_BACKEND = "postgres";
+  process.env.DATABASE_URL = databaseUrl;
+  process.env.DATABASE_ADMIN_URL = adminUrl;
+  const { closePostgres, initializePostgres, querySystem } = await import("../../src/server/persistence/postgres.js");
+  const { createUserWithToken } = await import("../../src/server/persistence/accounts.js");
+  const { runWithUserContext } = await import("../../src/server/middleware/user-context.js");
+  const { createSubagent, ensureSubagentSettingsLoaded, getSubagentSettings } = await import("../../src/server/subagent-settings.js");
+  const created: string[] = [];
+  try {
+    await initializePostgres();
+    const a = await createUserWithToken({ displayName: `subagent-a-${randomUUID()}`, role: "member" });
+    const b = await createUserWithToken({ displayName: `subagent-b-${randomUUID()}`, role: "member" });
+    created.push(a.userId, b.userId);
+
+    await runWithUserContext({ userId: a.userId, deviceId: "test-a", role: "member" }, async () => {
+      await ensureSubagentSettingsLoaded(a.userId, "member");
+      await createSubagent({
+        name: "A 的专用子代理",
+        description: "只属于用户 A",
+        enabled: true,
+        model: { mode: "inherit" },
+        routing: { keywords: ["A专用"], suitableFor: [], notSuitableFor: [] },
+      });
+    });
+    await runWithUserContext({ userId: b.userId, deviceId: "test-b", role: "member" }, async () => {
+      await ensureSubagentSettingsLoaded(b.userId, "member");
+      await createSubagent({
+        name: "B 的专用子代理",
+        description: "只属于用户 B",
+        enabled: true,
+        model: { mode: "inherit" },
+        routing: { keywords: ["B专用"], suitableFor: [], notSuitableFor: [] },
+      });
+    });
+
+    const visibleA = await runWithUserContext(
+      { userId: a.userId, deviceId: "test-a", role: "member" },
+      () => getSubagentSettings(a.userId).agents.map((agent) => agent.name),
+    );
+    const visibleB = await runWithUserContext(
+      { userId: b.userId, deviceId: "test-b", role: "member" },
+      () => getSubagentSettings(b.userId).agents.map((agent) => agent.name),
+    );
+    assert.ok(visibleA.includes("A 的专用子代理"));
+    assert.equal(visibleA.includes("B 的专用子代理"), false);
+    assert.ok(visibleB.includes("B 的专用子代理"));
+    assert.equal(visibleB.includes("A 的专用子代理"), false);
+
+    const stored = await querySystem<{ subagents: unknown }>(
+      "SELECT settings->'subagents' AS subagents FROM user_settings WHERE user_id = $1",
+      [a.userId],
+    );
+    assert.ok(Array.isArray(stored.rows[0]?.subagents));
+  } finally {
+    if (created.length) {
+      await querySystem("DELETE FROM users WHERE id = ANY($1::uuid[])", [created]).catch(() => {});
+    }
+    await closePostgres();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

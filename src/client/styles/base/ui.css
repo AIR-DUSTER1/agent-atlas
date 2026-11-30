@@ -343,7 +343,6 @@ button > .ui-icon { pointer-events: none; }
 .project-btn.ant-btn,
 .provider-nav-item.ant-btn,
 .skills-filter-tab.ant-btn,
-.subagents-filter-tab.ant-btn,
 .subagent-edit-btn.ant-btn {
   display: inline-flex;
   align-items: center;

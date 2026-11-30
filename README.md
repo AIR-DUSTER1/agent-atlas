@@ -226,8 +226,10 @@ DATABASE_ADMIN_URL=postgresql://agent:ADMIN_PASSWORD@postgres:5432/agentatlas
 - 用户用「用户名 + 密码」登录；管理员在「设置 → 账号与安全」创建用户、重置密码、管理访问令牌（CLI 通道 `npm run user:create -- --name Alice` 仍可用）。
 - 首登或密码被重置后强制改密；修改密码会使该用户全部会话与设备免登失效。
 - 连续 10 次登录失败锁定账户 15 分钟；IP 维度另有 5 次 / 15 分钟限流。
-- 会话、审批、checkpoint、项目、统计和**模型供应商配置**由 `userId` 隔离，数据库表启用 RLS。
+- 会话、审批、checkpoint、项目、统计、**模型供应商配置**和**子代理目录**由 `userId` 隔离，数据库表启用 RLS。
 - 模型供应商与 API Key 存在当前用户的 `user_settings.modelConfig`，Key 使用 `DATA_KEY` 加密；不同用户不会看到或修改彼此的供应商。
+- 子代理目录存在当前用户的 `user_settings.subagents`，普通用户可以管理自己的子代理、启停和路由名片，不会覆盖其他用户配置。
+- 求职平台登录态在 PostgreSQL 模式按用户隔离到 `job-data/.profile/u-*`，扫码登录不会串用其他账号的 Cookie。
 - 插件、MCP、技能、备份和诊断配置仍是实例级配置，只允许管理员修改；非管理员不会看到用户管理入口。
 - 当前仍是单实例运行，SSE、限流和内存流锁尚未迁移到多实例。
 

@@ -158,7 +158,7 @@ test("引用 antdv 组件标签的 SFC 必须真的 import 了它", async () => 
   const KNOWN_COMPONENTS = [
     "Alert", "Button", "Checkbox", "Empty", "Form", "FormItem", "Input", "InputNumber",
     "Select", "Slider", "Space", "Switch", "Table", "Tag", "Segmented", "Modal",
-    "Tooltip", "TextArea", "Upload",
+    "Tabs", "TabPane", "Tooltip", "TextArea", "Upload",
   ];
   const violations: string[] = [];
   for (const file of await walk(CLIENT, [".vue"])) {

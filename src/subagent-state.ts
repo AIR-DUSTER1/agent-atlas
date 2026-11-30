@@ -108,6 +108,14 @@ function cloneRouting(routing: SubagentRouting): SubagentRouting {
 }
 
 let configs: SubagentConfig[] = cloneSubagents(DEFAULT_SUBAGENTS);
+const userConfigs = new Map<string, SubagentConfig[]>();
+let isolateByUser = false;
+
+/** PostgreSQL 模式由 server 注入；文件后端仍使用单一全局配置。 */
+export function configureSubagentUserIsolation(enabled: boolean): void {
+  isolateByUser = enabled;
+  if (!enabled) userConfigs.clear();
+}
 
 function cloneModel(model: SubagentModelSelection): SubagentModelSelection {
   return model.mode === "inherit"
@@ -124,24 +132,40 @@ export function cloneSubagents(list: readonly SubagentConfig[]): SubagentConfig[
   return list.map(cloneSubagent);
 }
 
-export function replaceSubagentStateForServer(next: readonly SubagentConfig[]): void {
+export function replaceSubagentStateForServer(next: readonly SubagentConfig[], userId?: string): void {
+  if (isolateByUser && userId) {
+    userConfigs.set(userId, cloneSubagents(next));
+    return;
+  }
   configs = cloneSubagents(next);
 }
 
-export function getSubagentSnapshot(): SubagentConfig[] {
-  return cloneSubagents(configs);
+export function hasSubagentStateForUser(userId: string): boolean {
+  return userConfigs.has(userId);
 }
 
-export function getEnabledSubagents(): SubagentConfig[] {
-  return cloneSubagents(configs.filter((item) => item.enabled));
+function sourceForUser(userId?: string): readonly SubagentConfig[] {
+  if (!isolateByUser || !userId) return configs;
+  // 请求在进入图之前会先 ensure；万一漏加载也只暴露安全默认种子，绝不回退管理员配置。
+  return userConfigs.get(userId) ?? DEFAULT_SUBAGENTS;
 }
 
-export function findSubagent(id: string): SubagentConfig | null {
-  const found = configs.find((item) => item.id === id);
+export function getSubagentSnapshot(userId?: string): SubagentConfig[] {
+  return cloneSubagents(sourceForUser(userId));
+}
+
+export function getEnabledSubagents(userId?: string): SubagentConfig[] {
+  return cloneSubagents(sourceForUser(userId).filter((item) => item.enabled));
+}
+
+export function findSubagent(id: string, userId?: string): SubagentConfig | null {
+  const found = sourceForUser(userId).find((item) => item.id === id);
   return found ? cloneSubagent(found) : null;
 }
 
 /** 测试隔离用：恢复到没有用户配置时的默认种子。 */
 export function resetSubagentStateForTests(): void {
   configs = cloneSubagents(DEFAULT_SUBAGENTS);
+  userConfigs.clear();
+  isolateByUser = false;
 }

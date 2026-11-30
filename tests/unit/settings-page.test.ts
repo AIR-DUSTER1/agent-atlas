@@ -324,6 +324,8 @@ test("子代理设置页支持列表、启停、新增编辑删除与继承/固�
   assert.match(source, /type SubagentFilter = "all" \| "enabled" \| "disabled"/);
   assert.match(source, /const filteredAgents = computed/);
   assert.match(source, /data-subagent-filter/);
+  assert.match(source, /<Tabs/);
+  assert.match(source, /<TabPane/);
   assert.match(source, /function trapEditorFocus/);
   assert.match(source, /尚未保存，确定放弃本次修改/);
   assert.match(source, /运行时授权工具/);

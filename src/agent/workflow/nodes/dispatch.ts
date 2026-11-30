@@ -18,7 +18,7 @@ export function createDispatchNode(runtime: WorkflowRuntime) {
   return async function dispatchNode(state: WorkflowStateType, nodeConfig?: { signal?: AbortSignal }) {
     const decision = state.routeDecision;
     if (!decision || decision.kind !== "dispatch" || !decision.agentId) return {};
-    const agent = findSubagent(decision.agentId);
+    const agent = findSubagent(decision.agentId, runtime.options.userId);
     if (!agent || !agent.enabled) {
       return {
         routeDecision: {

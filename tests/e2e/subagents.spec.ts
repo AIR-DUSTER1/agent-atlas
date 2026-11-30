@@ -15,6 +15,10 @@ test("子代理：搜索筛选、样式产物、继承模型创建、固定模�
   await expect(page.locator("#subagent-stat-total")).toHaveText("3");
   await expect(page.locator("#subagent-stat-enabled")).toHaveText("3");
 
+  // 状态筛选必须使用 antdv-next Tabs；旧自绘按钮已退役。
+  await expect(page.locator(".subagents-filter-tabs .ant-tabs-tab")).toHaveCount(3);
+  await expect(page.locator(".subagents-filter-tabs .ant-tabs-content-holder")).toBeHidden();
+
   // 守住样式产物：历史上 subagents.css 未进入 public/，页面会退化成裸文本。
   const firstCard = page.locator(".subagent-card").first();
   await expect(firstCard).toHaveCSS("display", "grid");

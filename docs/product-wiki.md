@@ -434,7 +434,7 @@ API Key 在界面和 API 中只返回掩码；真实 Key 不会出现在日志�
 - 领域提示词：通用、房产或求职
 - 主 Agent 本次委派时显式赋予的提示词和工具子集
 
-子代理在独立上下文中执行，结果和工具轨迹回到主会话；主 Agent 继续负责澄清、审批和最终答复。子代理不能递归委派，也不能扩大主 Agent 授予的工具权限。
+子代理在独立上下文中执行，结果和工具轨迹回到主会话；主 Agent 继续负责澄清、审批和最终答复。子代理不能递归委派，也不能扩大主 Agent 授予的工具权限。普通用户可以管理自己的子代理；PostgreSQL 模式下目录保存在 `user_settings.subagents`，用户之间互不覆盖。
 
 ### 11.2 动态委派
 
@@ -532,7 +532,7 @@ API Key 在界面和 API 中只返回掩码；真实 Key 不会出现在日志�
 
 每个设备有独立身份，会话、审批、导出、统计和 Browser Use 状态按设备或 userId 绑定。生产环境开启认证后，不同真实用户的会话和数据互不可见。
 
-`STATE_BACKEND=postgres` 时使用 PostgreSQL 的 `userId + RLS` 数据面，适合多个真实用户共享一个自托管实例。每个用户的模型供应商、启用模型和 API Key 独立保存在 `user_settings.modelConfig`，API Key 加密落库，用户之间互不可见。当前 SSE、限流和浏览器会话仍按单实例设计，不等同于多节点集群高可用。
+`STATE_BACKEND=postgres` 时使用 PostgreSQL 的 `userId + RLS` 数据面，适合多个真实用户共享一个自托管实例。每个用户的模型供应商、启用模型和 API Key 独立保存在 `user_settings.modelConfig`，API Key 加密落库；子代理目录保存在 `user_settings.subagents`，招聘平台登录态保存在独立的 `.profile/u-*`。用户之间互不可见。当前 SSE、限流和浏览器会话仍按单实例设计，不等同于多节点集群高可用。
 
 ### 14.3 数据目录
 

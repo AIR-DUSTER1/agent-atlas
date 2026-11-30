@@ -36,6 +36,7 @@ import { handleStats } from "./routes/stats.js";
 import { isPostgresBackend } from "./persistence/postgres.js";
 import { ensureProjectsLoaded } from "./projects.js";
 import { ensureModelSettingsLoaded } from "./settings.js";
+import { ensureSubagentSettingsLoaded } from "./subagent-settings.js";
 import { ensureUserSessions, getSessionByThreadForUser } from "./sessions.js";
 import { enterUserContext, localUserContext } from "./middleware/user-context.js";
 import { incCounter, incGauge, metricPath, observeHistogram } from "./observability/metrics.js";
@@ -180,11 +181,9 @@ const ADMIN_API_RULES: readonly AdminApiRule[] = [
   { methods: ["POST", "PATCH", "DELETE"], segments: ["api", "skills", ":rest*"] },
   { methods: ["POST", "PUT", "PATCH", "DELETE"], segments: ["api", "commands", ":rest*"] },
   { methods: ["POST", "PATCH", "PUT", "DELETE"], segments: ["api", "mcp", ":rest*"] },
-  // 路由 / 子代理：进程级全局配置
+  // 路由：进程级全局配置；子代理改为用户级配置，允许非管理员管理自己的目录。
   { methods: ["GET", "HEAD", "POST", "PUT"], segments: ["api", "routing"] },
   { methods: ["POST"], segments: ["api", "routing", "test"] },
-  { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "subagents"] },
-  { methods: ["PATCH", "DELETE"], segments: ["api", "subagents", ":id"] },
   // 记忆 / RAG / 外部 Agent / 追踪 / 诊断：全局数据面
   { methods: ["GET", "HEAD", "PUT", "POST"], segments: ["api", "memory", "config"] },
   { methods: ["POST"], segments: ["api", "memory", "test"] },
@@ -479,10 +478,11 @@ export function createApp(): Hono<AppEnv> {
       ? { userId: identity.userId, deviceId: identity.deviceId, role: identity.role }
       : localUserContext();
     enterUserContext(context);
+    // 先加载用户级模型/子代理配置，再恢复会话图，避免图用空运行时或管理员目录建出来。
+    if (isPostgresBackend()) await ensureModelSettingsLoaded(context.userId, context.role);
+    if (isPostgresBackend()) await ensureSubagentSettingsLoaded(context.userId, context.role);
     if (isPostgresBackend()) await ensureUserSessions(context.userId);
     if (isPostgresBackend()) await ensureProjectsLoaded(context.userId);
-    // 模型供应商按 userId 从 user_settings 懒加载；任何读取失败都不得回退到管理员配置。
-    if (isPostgresBackend()) await ensureModelSettingsLoaded(context.userId, context.role);
     return true;
   }));
 

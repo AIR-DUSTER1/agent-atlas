@@ -109,12 +109,16 @@ test("账户锁定：大小写不同的同一用户名共用同一计数与锁�
   resetAccountLocksForTests();
 });
 
-test("模型供应商接口按用户作用域开放，用户管理仍保持管理员门禁", () => {
+test("模型供应商与子代理接口按用户作用域开放，用户管理仍保持管理员门禁", () => {
   assert.equal(isAdminOnlyApi("/api/config", "GET"), false);
   assert.equal(isAdminOnlyApi("/api/config/providers", "POST"), false);
   assert.equal(isAdminOnlyApi("/api/config/providers/p1/models", "POST"), false);
   assert.equal(isAdminOnlyApi("/api/config/activate", "POST"), false);
   assert.equal(isAdminOnlyApi("/api/models", "POST"), false);
+  assert.equal(isAdminOnlyApi("/api/subagents", "GET"), false);
+  assert.equal(isAdminOnlyApi("/api/subagents", "POST"), false);
+  assert.equal(isAdminOnlyApi("/api/subagents/sub-1", "PATCH"), false);
+  assert.equal(isAdminOnlyApi("/api/subagents/sub-1", "DELETE"), false);
   assert.equal(isAdminOnlyApi("/api/users", "GET"), true);
   assert.equal(isAdminOnlyApi("/api/plugins/browser", "PATCH"), true);
 });
