@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Command, MemorySaver } from "@langchain/langgraph";
-import { HumanMessage, AIMessage } from "@langchain/core/messages";
+import { HumanMessage, AIMessage, ToolMessage } from "@langchain/core/messages";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { BaseChatModel } from "@langchain/core/language_models/chat_models";
@@ -20,6 +20,7 @@ import { generalProfile } from "../../src/agent/general.js";
 import { estateProfile } from "../../src/agent/estate.js";
 import { calculator } from "../../src/tools.js";
 import { AGENT_RECURSION_LIMIT } from "../../src/config.js";
+import { latestTurnToolBlocker } from "../../src/agent/turn-stop.js";
 
 const testProfile: AgentProfile = {
   id: "general",
@@ -48,16 +49,37 @@ const stoppingTool = tool(
 const stoppingToolProfile: AgentProfile = { ...testProfile, tools: [stoppingTool] };
 
 /**
+ * 模拟求职采集登录预检中止：返回 needsLogin，但不带 stopAgent —— 模型仍需要
+ * 用自己的话讲清「去哪个入口登录」。守反思节点不得把这种阻塞当成任务失败回炉。
+ */
+const jobLoginBlockedTool = tool(
+  async () => JSON.stringify({
+    ok: false,
+    summary: "已中止采集：智联招聘未登录。请到「设置 → 插件 → 求职岗位」登录后再采集。",
+    needsLogin: ["智联招聘"],
+  }),
+  {
+    name: "job_collect",
+    description: "测试用求职采集工具",
+    schema: z.object({ houseId: z.string().optional() }),
+  },
+);
+
+const jobLoginBlockedProfile: AgentProfile = { ...testProfile, id: "job", tools: [jobLoginBlockedTool] };
+
+/**
  * 可脚本化的工具调用假模型：响应为 "TOOL" 时发一次 calculator 调用（直接执行，
  * 不触发审批也不触碰风险评估模型），否则按原文输出。用来模拟「连续回炉期间
  * 每轮都有工具动作」——这正是空转熔断保持清零的前提。
  */
 class ScriptedToolCallModel extends BaseChatModel {
   private script: string[];
+  private toolName: string;
 
-  constructor(responses: string[]) {
+  constructor(responses: string[], toolName = "house_lookup") {
     super({});
     this.script = [...responses];
+    this.toolName = toolName;
   }
 
   _llmType(): string {
@@ -69,7 +91,7 @@ class ScriptedToolCallModel extends BaseChatModel {
     const message: AIMessage = next === "TOOL"
       ? new AIMessage({
           content: "",
-          tool_calls: [{ name: "house_lookup", args: { houseId: "test-1" }, id: `call_${this.script.length}`, type: "tool_call" }],
+          tool_calls: [{ name: this.toolName, args: { houseId: "test-1" }, id: `call_${this.script.length}`, type: "tool_call" }],
         })
       : new AIMessage(next);
     return { generations: [{ text: "", message }] };
@@ -475,4 +497,78 @@ test("分析提示词禁止「正文追问」：必填前提缺失必须走 ques
   const { jobProfile } = await import("../../src/agent/job.js");
   assert.match(jobProfile.analystGuidance ?? "", /questions 必须非空/);
   assert.match(jobProfile.analystGuidance ?? "", /禁止判 understood=true 后在回答正文里追问/);
+});
+
+test("工具要求先登录且回答已说明时，反思直接收口，不再原样回炉", async () => {
+  // 真实事故：job_collect 登录预检中止，结论已写明「去设置→插件→求职岗位登录」，
+  // 反思仍判「没采集到岗位」不通过；temperature=0 的模型每轮重说同一段，
+  // 用户看到三条一模一样的回答。登录阻塞只能由用户处理，反思必须直接收口。
+  const answer = "需要登录后才能继续：智联招聘未登录。请打开「设置 → 插件 → 求职岗位」登录后回复「继续」。";
+  const agentFake = new ScriptedToolCallModel(
+    ["TOOL", answer, "不应出现的第三次回答"],
+    "job_collect",
+  );
+  const analystFake = new FakeListChatModel({
+    responses: [JSON.stringify({ understood: true, brief: "采集青岛 Java 岗位", questions: [], plan: null })],
+  });
+  const reviewerFake = new FakeListChatModel({
+    responses: Array.from({ length: 3 }, () =>
+      JSON.stringify({ passes: false, reason: "没有采集到岗位", feedback: "请继续采集" })),
+  });
+  const graph = createWorkflowGraph(jobLoginBlockedProfile, {
+    agent: agentFake as unknown as WorkflowChatModel,
+    analyst: analystFake as unknown as WorkflowChatModel,
+    reviewer: reviewerFake as unknown as WorkflowChatModel,
+  }, { checkpointer: new MemorySaver() });
+  const result = await graph.invoke(
+    { messages: [new HumanMessage("帮我采集青岛 Java 岗位")] },
+    { configurable: { thread_id: `job-login-${randomUUID()}` } },
+  ) as unknown as { messages: BaseMessage[]; reviewAttempts: number };
+
+  const texts = result.messages.map((message) => String(message.content));
+  assert.equal(texts.filter((text) => text === answer).length, 1, "登录说明只能出现一次");
+  assert.equal(texts.includes("不应出现的第三次回答"), false, "反思不得把登录阻塞回炉给模型");
+  assert.equal(result.reviewAttempts, 1);
+});
+
+test("需要用户处理的工具判定：登录/配置阻塞命中，普通失败、历史轮次与非白名单工具不命中", () => {
+  const human = new HumanMessage("帮我采集青岛 Java 岗位");
+  const ai = new AIMessage({
+    content: "",
+    tool_calls: [{ name: "job_collect", args: {}, id: "c1", type: "tool_call" }],
+  });
+  const login = new ToolMessage({
+    content: JSON.stringify({ needsLogin: ["智联招聘"] }),
+    tool_call_id: "c1",
+    name: "job_collect",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, login]), { kind: "login", tool: "job_collect" });
+
+  const config = new ToolMessage({
+    content: JSON.stringify({ retryable: false, error: "数据目录不可写" }),
+    tool_call_id: "c1",
+    name: "job_collect",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, config]), { kind: "config", tool: "job_collect" });
+
+  const plain = new ToolMessage({
+    content: JSON.stringify({ ok: false, summary: "采集失败：站点超时" }),
+    tool_call_id: "c1",
+    name: "job_collect",
+  });
+  assert.equal(latestTurnToolBlocker([human, ai, plain]), null, "普通失败仍走正常反思");
+
+  // 上一轮的阻塞结果不能带到新回合：用户重新开口后重新判定。
+  assert.equal(
+    latestTurnToolBlocker([human, ai, login, new HumanMessage("先采个大概"), new AIMessage("好的")]),
+    null,
+  );
+
+  // 只有白名单工具能声明「需要用户处理」，防止任意工具结果劫持反思。
+  const other = new ToolMessage({
+    content: JSON.stringify({ needsLogin: ["x"] }),
+    tool_call_id: "c1",
+    name: "job_query",
+  });
+  assert.equal(latestTurnToolBlocker([human, ai, other]), null);
 });

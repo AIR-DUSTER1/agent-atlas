@@ -59,6 +59,65 @@ export function toolCanStopAgent(name: unknown): boolean {
   return typeof name === "string" && STOP_TOOL_ALLOWLIST.has(name);
 }
 
+/**
+ * 需要用户先处理、模型无法靠换措辞补救的工具失败。
+ * 与 stopAgent 的区别：这类失败仍允许模型给出解释性回答（例如求职采集登录预检
+ * 中止时说明「去哪个入口登录、或先采个大概」），只是反思节点不得把它当
+ * 「任务未完成」反复回炉。
+ */
+export interface ToolUserActionBlocker {
+  kind: "login" | "config";
+  tool: string;
+}
+
+/**
+ * 允许声明「需要用户处理」的工具白名单。求职采集与贝壳登录同属外部站点登录态，
+ * job_collect 的登录预检中止会返回 needsLogin；数据目录不可写返回 retryable:false。
+ */
+const BLOCKER_TOOL_ALLOWLIST = new Set([
+  "house_lookup",
+  "house_market",
+  "job_collect",
+]);
+
+/**
+ * 本轮（最后一条 HumanMessage 之后）是否已有工具结果明确要求用户先处理。
+ *
+ * 真实事故：求职采集因智联招聘未登录中止，结论已经写明登录步骤，反思节点仍判
+ * 「没有采集到岗位、任务未完成」并回炉；temperature=0 的模型每轮原样重说同一段话，
+ * 用户看到三条重复回答。登录拦截与配置不可写都属于「人没处理前模型无能为力」。
+ */
+export function latestTurnToolBlocker(messages: readonly BaseMessage[]): ToolUserActionBlocker | null {
+  let turnStart = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.getType() === "human") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  for (let index = turnStart; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (!message || message.getType() !== "tool") continue;
+    const name = (message as { name?: unknown }).name;
+    if (typeof name !== "string" || !BLOCKER_TOOL_ALLOWLIST.has(name)) continue;
+    const text = messageText(message.content).trim();
+    if (!text.startsWith("{") || !text.endsWith("}")) continue;
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (payload.authRequired === true || (Array.isArray(payload.needsLogin) && payload.needsLogin.length > 0)) {
+      return { kind: "login", tool: name };
+    }
+    if (payload.retryable === false) {
+      return { kind: "config", tool: name };
+    }
+  }
+  return null;
+}
+
 export function latestToolStopResult(messages: readonly BaseMessage[]): ToolStopResult | null {
   let lastAiIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {

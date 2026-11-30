@@ -19,8 +19,20 @@ import {
 import { contentText, recentToolResults } from "../message-utils.js";
 import { invokeModel } from "../model-adapter.js";
 import { parseReviewResult } from "../parsing.js";
+import { latestTurnToolBlocker, type ToolUserActionBlocker } from "../../turn-stop.js";
 import type { WorkflowRuntime } from "../runtime.js";
 import type { WorkflowStateType } from "../state.js";
+
+/**
+ * 回答是否已经把「需要用户先处理」的阻塞讲清楚。
+ * 只用来拦截「模型声称已完成但工具明明被登录/配置拦住」的幻觉：没有提到对应
+ * 前置动作的回答仍走正常反思，不会被这条捷径放行。
+ */
+function answerExplainsBlocker(answer: string, blocker: ToolUserActionBlocker): boolean {
+  return blocker.kind === "login"
+    ? /登录|鉴权|授权|扫码/.test(answer)
+    : /设置|目录|权限|不可写|配置/.test(answer);
+}
 
 export function createReviewNode(runtime: WorkflowRuntime) {
   return async function reviewNode(state: WorkflowStateType, nodeConfig?: { signal?: AbortSignal }) {
@@ -62,6 +74,20 @@ export function createReviewNode(runtime: WorkflowRuntime) {
       ], nodeConfig?.signal, runtime.options.sessionId);
       runtime.observeModel("review", response);
       const review = parseReviewResult(contentText(response.content));
+      // 工具已明确要求用户先处理（未登录 / 贝壳鉴权失效 / 数据目录不可写），
+      // 且回答已把该前置动作讲清楚：本轮没有模型能继续推进的事，反思必须收口。
+      // 真实事故：求职采集因智联未登录中止，结论已给出登录步骤，反思仍判
+      // 「没采集到岗位」不通过，同一段回答被重复三遍。计划步骤此刻一并收口为
+      // failed（被登录拦截不是完成），避免流程面板停在假进行中。
+      const blocker = latestTurnToolBlocker(state.messages);
+      if (blocker && answerExplainsBlocker(answer, blocker)) {
+        return {
+          reviewFeedback: "",
+          reviewAttempts: attempts + 1,
+          ...bookkeeping,
+          ...(plan ? { workflowPlan: finishPlan("failed") } : {}),
+        };
+      }
       // 模型常忘记把最后一个 in_progress 步骤标 completed。反思已确认结果满足需求时，
       // 若只差这一个 active 步骤封口，由编排层补 bookkeeping，避免同一答案被反复回炉。
       const settledPlan = review.passes ? settleReviewPassedPlan(plan) : plan;
