@@ -10,7 +10,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph";
 import { browserOpenTool, browserTools } from "../../src/tools-browser.js";
-import { normalizeBrowserSessionId, userActOnBrowser } from "../../src/server/browser-use.js";
+import { normalizeBrowserSessionId, userActOnBrowser, ensureBrowserSession } from "../../src/server/browser-use.js";
 import { browserOperateBodySchema } from "../../src/server/routes/browser-use.js";
 import { assertBrowserKey } from "../../src/server/browser-input.js";
 import { operateJobLivePage } from "../../src/server/job-browser.js";
@@ -164,6 +164,9 @@ test("右侧 Browser Use 面板、样式与工具卡增强已接线", async () =
   assert.match(view, /openManualBrowser/);
   assert.match(view, /manual-browser-btn/);
   assert.match(view, /MANUAL_BROWSER_HOME/);
+  // 手动打开走 ensure：已存在的会话只刷新画面，不重复导航；也避免先探测 404。
+  assert.match(view, /\/ensure/);
+  assert.match(serverIndex, /jsonBody\(browserEnsureBodySchema\)/);
   assert.match(main, /bindBrowserDock\(\)/);
   // 会话隔离比对必须同时认两把键：state.currentId 是会话 uuid，工具返回的 sessionId
   // 通常是 threadId（web-xxx），但 mock/旧数据可能给会话 id —— 只认一把会让画面永远收起。
@@ -206,6 +209,13 @@ test("用户手动操作未打开会话时给中文提示，不启动浏览器",
   await assert.rejects(
     () => userActOnBrowser("missing-session", { action: "clear" }),
     /Browser Use 尚未打开|请先调用 browser_open/,
+  );
+});
+
+test("手动打开浏览器的 ensure：无会话时要求合法 URL，不误建空页面", async () => {
+  await assert.rejects(
+    () => ensureBrowserSession("missing-session", ""),
+    /URL 格式不合法/,
   );
 });
 

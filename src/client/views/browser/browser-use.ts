@@ -19,7 +19,7 @@ import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
 const POLL_INTERVAL_MS = 1_200;
 /** 手动打开浏览器的默认首页：之后由用户在地址栏自行跳转（服务端仍过 SSRF 防线）。 */
-const MANUAL_BROWSER_HOME = "https://www.baidu.com/";
+const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 
 /**
  * 聊天会话 UUID → 该会话的 Browser Use threadId。
@@ -459,8 +459,9 @@ async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
 
 /**
  * 侧栏「打开浏览器」：不经过 Agent，直接为当前会话打开 Browser Use 画面。
- * - 已有绑定/服务端会话：只恢复画面，绝不把用户正在看的页面导航走；
- * - 没有会话：新建并打开默认首页，地址栏可继续手动跳转（仍走 SSRF 防线）。
+ * - 已有绑定：只恢复画面，绝不把用户正在看的页面导航走；
+ * - 服务端 ensure：会话存在只刷新画面，不存在才建并打开默认首页；
+ * - 地址栏之后可继续手动跳转（仍走 SSRF 防线）。
  */
 async function openManualBrowser(): Promise<void> {
   const owner = normalizeChatSessionId(state.currentId);
@@ -480,22 +481,14 @@ async function openManualBrowser(): Promise<void> {
     return;
   }
   try {
-    await api(`/api/browser/sessions/${encodeURIComponent(threadId)}`);
+    await api(`/api/browser/sessions/${encodeURIComponent(threadId)}/ensure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: MANUAL_BROWSER_HOME }),
+    });
   } catch (err) {
-    if (!(err instanceof ApiError) || err.status !== 404) {
-      toast(`打开浏览器失败：${err instanceof Error ? err.message : String(err)}`, "error");
-      return;
-    }
-    try {
-      await api(`/api/browser/sessions/${encodeURIComponent(threadId)}/navigate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: MANUAL_BROWSER_HOME }),
-      });
-    } catch (navErr) {
-      toast(`打开浏览器失败：${navErr instanceof Error ? navErr.message : String(navErr)}`, "error");
-      return;
-    }
+    toast(`打开浏览器失败：${err instanceof Error ? err.message : String(err)}`, "error");
+    return;
   }
   openBrowserDock(threadId, owner);
 }

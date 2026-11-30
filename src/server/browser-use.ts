@@ -413,6 +413,24 @@ export async function snapshotBrowser(rawSessionId: unknown): Promise<BrowserToo
   return enqueue(session, () => captureAndSnapshot(session));
 }
 
+/**
+ * 手动打开浏览器：会话已存在就只刷新画面（绝不把用户当前页面导航走），
+ * 不存在才用给定 URL 新建。避免客户端先 GET 探测再决定导航 —— 探测必然 404，
+ * 浏览器控制台每次手动打开都留一条红字（真实体验问题）。
+ */
+export async function ensureBrowserSession(
+  rawSessionId: unknown,
+  rawUrl: string,
+): Promise<BrowserToolResult & { created: boolean }> {
+  const sessionId = normalizeBrowserSessionId(rawSessionId);
+  if (sessions.has(sessionId)) {
+    const result = await snapshotBrowser(sessionId);
+    return { ...result, created: false };
+  }
+  const result = await openBrowser(sessionId, rawUrl, false);
+  return { ...result, created: true };
+}
+
 export async function navigateBrowser(
   rawSessionId: unknown,
   action: "back" | "forward",

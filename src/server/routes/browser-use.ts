@@ -6,7 +6,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  closeBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
+  closeBrowserSession, ensureBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
   openBrowser, userActOnBrowser, type BrowserUserAction,
 } from "../browser-use.js";
 import { parsedJsonOf, BodyTooLargeError, respondBadRequest } from "../middleware/http-body.js";
@@ -29,6 +29,8 @@ export const browserOperateBodySchema = z.object({
   key: z.string({ error: "key 必须是字符串" }).optional(),
   deltaY: z.number({ error: "deltaY 必须是数字" }).optional(),
 }).passthrough();
+// 手动打开浏览器与导航同一形状（url 只在新建会话时需要），单独导出别名。
+export const browserEnsureBodySchema = browserNavigateBodySchema;
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
@@ -96,6 +98,26 @@ export async function handleBrowserNavigate(
     if (!url) throw new Error("请输入要访问的网址");
     const result = await openBrowser(rawSessionId, url, false);
     sendJson(res, 200, { ok: true, url: result.state.url, title: result.state.title });
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * POST /api/browser/sessions/:id/ensure —— 侧栏手动打开浏览器。
+ * 已存在的会话只刷新画面，不导航；不存在才按给定 URL 新建。
+ */
+export async function handleBrowserEnsure(
+  res: ServerResponse,
+  req: IncomingMessage,
+  rawSessionId: string,
+): Promise<void> {
+  try {
+    const body = parsedJsonOf<{ url?: unknown }>(req)!;
+    const url = typeof body.url === "string" ? body.url.trim() : "";
+    const result = await ensureBrowserSession(rawSessionId, url);
+    sendJson(res, 200, { ok: true, created: result.created, state: result.state });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
