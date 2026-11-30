@@ -7,13 +7,13 @@
  */
 import { randomUUID } from "node:crypto";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
-import { config } from "../config.js";
 import { createChatModel } from "../llm.js";
 import { clearModelRetryRecords, invokeWithModelRetry } from "../model-retry.js";
 import { getCheckpointSaver } from "../checkpoint.js";
 import { log } from "./logging.js";
 import { buildGraph, currentConfigVersion, isAgentKind, type Session, type TurnRecord } from "./sessions.js";
 import { journalCompact } from "./session-store.js";
+import { hasActiveModelKey } from "./settings.js";
 
 const MAX_TRANSCRIPT_CHARS = 80_000; // 送进摘要模型的原文上限
 const MAX_SUMMARY_CHARS = 4_000;     // 摘要最终落库上限
@@ -113,7 +113,7 @@ export async function compactSession(session: Session): Promise<CompactResult> {
 
   let summary = "";
   let usedModel = false;
-  if (config.apiKey) {
+  if (hasActiveModelKey()) {
     try {
       summary = await summarizeWithModel(transcript, session.threadId);
       usedModel = Boolean(summary);
@@ -135,9 +135,9 @@ export async function compactSession(session: Session): Promise<CompactResult> {
   if (isAgentKind(session.kind)) {
     void getCheckpointSaver(session.userId).deleteThread(session.threadId);
   }
-  session.graph = buildGraph(session.kind, session.demo, nextThreadId);
+  session.graph = buildGraph(session.kind, session.demo, nextThreadId, session.userId);
   session.threadId = nextThreadId;
-  session.configVersion = currentConfigVersion();
+  session.configVersion = currentConfigVersion(session.userId);
   session.pendingApproval = null;
   session.resumeUninjected = false;
   session.contextSummary = summary;

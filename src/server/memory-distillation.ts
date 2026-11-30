@@ -53,6 +53,7 @@ function contentText(value: unknown): string {
 }
 
 async function completeWithCurrentModel(input: {
+  userId: string;
   sessionId: string;
   turnId: string;
   profileId: MemoryProfileId;
@@ -61,7 +62,7 @@ async function completeWithCurrentModel(input: {
   existingKeys: string[];
   maxPerTurn: number;
 }): Promise<string> {
-  const runtime = resolveModelRuntime({ mode: "inherit" });
+  const runtime = resolveModelRuntime({ mode: "inherit" }, input.userId);
   if (!runtime?.apiKey) return "";
   const model = createChatModel(0, { runtime, sessionId: input.sessionId });
   const system = [
@@ -78,7 +79,7 @@ async function completeWithCurrentModel(input: {
     `用户：${input.userText.slice(0, MAX_TRANSCRIPT_CHARS / 2)}`,
     `助手：${input.assistantText.slice(0, MAX_TRANSCRIPT_CHARS / 2)}`,
   ].join("\n");
-  const response = await runWithModelSlot(getActiveId(), () => model.invoke([new SystemMessage(system), new HumanMessage(user)]));
+  const response = await runWithModelSlot(getActiveId(input.userId), () => model.invoke([new SystemMessage(system), new HumanMessage(user)]));
   return contentText(response.content);
 }
 
@@ -123,6 +124,7 @@ export async function distillTurn(input: DistillTurnInput, deps: DistillDependen
   let proposals: MemoryProposal[] = [];
   try {
     const raw = await (deps.complete ?? completeWithCurrentModel)({
+      userId: input.userId,
       sessionId: input.sessionId,
       turnId: input.turnId,
       profileId: input.profileId,

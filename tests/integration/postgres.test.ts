@@ -82,3 +82,75 @@ test("PostgreSQL 用户管理：弱密码被拒绝，禁用状态可读", { skip
     }
   }
 });
+
+test("PostgreSQL 模型供应商按用户隔离且 API Key 加密落库", { skip: !enabled }, async () => {
+  process.env.STATE_BACKEND = "postgres";
+  process.env.DATABASE_URL = databaseUrl;
+  process.env.DATABASE_ADMIN_URL = adminUrl;
+  const previousDataKey = process.env.DATA_KEY;
+  process.env.DATA_KEY = Buffer.alloc(32, 7).toString("base64");
+  const { closePostgres, initializePostgres, querySystem } = await import("../../src/server/persistence/postgres.js");
+  const { createUserWithToken } = await import("../../src/server/persistence/accounts.js");
+  const { runWithUserContext } = await import("../../src/server/middleware/user-context.js");
+  const { addProvider, ensureModelSettingsLoaded, listProviders } = await import("../../src/server/settings.js");
+  const created: string[] = [];
+  const keyA = `sk-user-a-${randomUUID()}`;
+  const keyB = `sk-user-b-${randomUUID()}`;
+  try {
+    await initializePostgres();
+    const a = await createUserWithToken({ displayName: `model-a-${randomUUID()}`, role: "member" });
+    const b = await createUserWithToken({ displayName: `model-b-${randomUUID()}`, role: "member" });
+    created.push(a.userId, b.userId);
+
+    await runWithUserContext({ userId: a.userId, deviceId: "test-a", role: "member" }, async () => {
+      await ensureModelSettingsLoaded(a.userId, "member");
+      await addProvider({
+        name: "A 的供应商",
+        baseURL: "https://a.example.test/v1",
+        apiKey: keyA,
+        models: [{ name: "a-model" }],
+      });
+    });
+    await runWithUserContext({ userId: b.userId, deviceId: "test-b", role: "member" }, async () => {
+      await ensureModelSettingsLoaded(b.userId, "member");
+      await addProvider({
+        name: "B 的供应商",
+        baseURL: "https://b.example.test/v1",
+        apiKey: keyB,
+        models: [{ name: "b-model" }],
+      });
+    });
+
+    const visibleA = await runWithUserContext(
+      { userId: a.userId, deviceId: "test-a", role: "member" },
+      () => listProviders(a.userId),
+    );
+    const visibleB = await runWithUserContext(
+      { userId: b.userId, deviceId: "test-b", role: "member" },
+      () => listProviders(b.userId),
+    );
+    assert.deepEqual(visibleA.map((provider) => provider.name), ["A 的供应商"]);
+    assert.deepEqual(visibleB.map((provider) => provider.name), ["B 的供应商"]);
+    assert.equal(visibleA.some((provider) => provider.name === "B 的供应商"), false);
+    assert.equal(visibleB.some((provider) => provider.name === "A 的供应商"), false);
+
+    const stored = await querySystem<{ settings: unknown }>(
+      "SELECT settings FROM user_settings WHERE user_id = $1",
+      [a.userId],
+    );
+    const raw = JSON.stringify(stored.rows[0]?.settings ?? {});
+    assert.equal(raw.includes(keyA), false, "用户 API Key 不能以明文写进 user_settings");
+    assert.match(raw, /__agentSecret/, "落库的 API Key 必须是 AES-GCM 密文对象");
+  } finally {
+    if (created.length) {
+      await querySystem("DELETE FROM users WHERE id = ANY($1::uuid[])", [created]).catch(() => {});
+    }
+    await closePostgres();
+    if (previousDataKey === undefined) delete process.env.DATA_KEY;
+    else process.env.DATA_KEY = previousDataKey;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

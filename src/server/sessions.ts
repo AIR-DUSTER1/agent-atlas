@@ -144,13 +144,18 @@ export interface Session {
 
 const sessions = new Map<string, Session>();
 
-/** 全局配置版本号：每次保存设置 +1；会话图版本落后时重建以套用新模型 */
+/** 全局配置版本号 + 每用户增量；模型配置切换只让该用户的会话重建。 */
 let configVersionCounter = 1;
-export function bumpConfigVersion(): void {
+const userConfigVersionDeltas = new Map<string, number>();
+export function bumpConfigVersion(userId?: string): void {
+  if (userId) {
+    userConfigVersionDeltas.set(userId, (userConfigVersionDeltas.get(userId) ?? 0) + 1);
+    return;
+  }
   configVersionCounter += 1;
 }
-export function currentConfigVersion(): number {
-  return configVersionCounter;
+export function currentConfigVersion(userId?: string): number {
+  return configVersionCounter + (userId ? userConfigVersionDeltas.get(userId) ?? 0 : 0);
 }
 
 export function buildGraph(
@@ -161,11 +166,11 @@ export function buildGraph(
 ): unknown {
   // 建图时冻结当前「供应商 × 模型」快照：主图和 inherit 子代理必须使用同一模型，
   // 不能被另一个并发会话随后的切换悄悄改掉。
-  if (kind === "agent") return createAgentGraph(sessionId, resolveModelRuntime({ mode: "inherit" }) ?? undefined, userId);
+  if (kind === "agent") return createAgentGraph(sessionId, resolveModelRuntime({ mode: "inherit" }, userId) ?? undefined, userId);
   // 房产 Agent：贝壳工具集 + 同一形态（ReAct + 记忆 + 审批），见 agent/estate.ts
-  if (kind === "estate") return createEstateGraph(sessionId, resolveModelRuntime({ mode: "inherit" }) ?? undefined, userId);
+  if (kind === "estate") return createEstateGraph(sessionId, resolveModelRuntime({ mode: "inherit" }, userId) ?? undefined, userId);
   // 求职岗位 Agent：内置求职工具集 + 同一形态（ReAct + 审批 + 反思）
-  if (kind === "job") return createJobGraph(sessionId, resolveModelRuntime({ mode: "inherit" }) ?? undefined, userId);
+  if (kind === "job") return createJobGraph(sessionId, resolveModelRuntime({ mode: "inherit" }, userId) ?? undefined, userId);
   switch (demo) {
     case 1: return createBasicGraph(sessionId);
     case 2: return createMemoryGraph(sessionId);
@@ -185,12 +190,13 @@ export function buildGraph(
  */
 export async function rebuildIfStale(session: Session): Promise<boolean> {
   if (session.kind === "external") return false; // 外部会话无图，不需要重建
-  if (session.configVersion === configVersionCounter) return false;
+  const targetVersion = currentConfigVersion(session.userId);
+  if (session.configVersion === targetVersion) return false;
   if (session.pendingApproval) {
     void getCheckpointSaver(session.userId).deleteThread(session.threadId); // fire-and-forget：内存态在 promise 体内同步先删
   }
   session.graph = buildGraph(session.kind, session.demo, session.threadId, session.userId);
-  session.configVersion = configVersionCounter;
+  session.configVersion = targetVersion;
   session.pendingApproval = null; // 旧图上的 interrupt 状态随重建失效
   if (session.contextSummary) session.contextSummaryInjected = false;
   return true;
@@ -229,7 +235,7 @@ export function createSession(
     graph: kind === "external" ? null : buildGraph(kind, demo, threadId, userId),
     threadId,
     pendingApproval: null,
-    configVersion: currentConfigVersion(),
+    configVersion: currentConfigVersion(userId),
     turns: 0,
     turnHistory: [],
     resumeUninjected: false,
@@ -483,7 +489,7 @@ export async function restoreSessions(userId?: string): Promise<number> {
       graph,
       threadId,
       pendingApproval: pend && pend.status === "pending" ? (pend.payload as InterruptPayload) : null,
-      configVersion: currentConfigVersion(),
+      configVersion: currentConfigVersion(recordUserId),
       turns: rec.turns,
       turnHistory: rec.turnHistory.map((t) => ({
         turnId: t.turnId ?? randomUUID(),

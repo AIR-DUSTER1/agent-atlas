@@ -35,6 +35,7 @@ import { handleClientError, handleDiagnostics, handleMetrics, handleVersion } fr
 import { handleStats } from "./routes/stats.js";
 import { isPostgresBackend } from "./persistence/postgres.js";
 import { ensureProjectsLoaded } from "./projects.js";
+import { ensureModelSettingsLoaded } from "./settings.js";
 import { ensureUserSessions, getSessionByThreadForUser } from "./sessions.js";
 import { enterUserContext, localUserContext } from "./middleware/user-context.js";
 import { incCounter, incGauge, metricPath, observeHistogram } from "./observability/metrics.js";
@@ -150,7 +151,8 @@ function rawGate(gate: RawGate): MiddlewareHandler {
 }
 
 /**
- * 控制面（全局供应商/插件/MCP/技能/备份/用户管理/诊断）只允许管理员操作。
+ * 控制面（插件/MCP/技能/备份/用户管理/诊断）只允许管理员操作；
+ * 模型供应商改为每个用户独立配置，不再命中管理员门禁。
  *
  * 之前用 `startsWith("/api/xxx/")` 做前缀匹配，导致「挂载点不带尾斜杠」的
  * `PUT /api/routing`、`POST /api/subagents`、`POST /api/restore` 全部漏网
@@ -170,9 +172,6 @@ const ADMIN_API_RULES: readonly AdminApiRule[] = [
   { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "users", ":id", "reset-password"] },
   { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "users", ":id", "tokens"] },
   { methods: ["DELETE"], segments: ["api", "users", ":id", "tokens", ":tokenId"] },
-  // 供应商 / 模型 / 推理 / 激活：GET /api/models 也要管理员（含 Key 掩码与网关探测）
-  { methods: ["GET", "HEAD", "POST"], segments: ["api", "models"] },
-  { methods: ["POST", "PUT", "PATCH", "DELETE"], segments: ["api", "config", ":rest*"] },
   // 目录选择与远程根：控制面动作
   { methods: ["POST"], segments: ["api", "fs", "open-remote"] },
   { methods: ["POST"], segments: ["api", "projects", "pick-directory"] },
@@ -482,6 +481,8 @@ export function createApp(): Hono<AppEnv> {
     enterUserContext(context);
     if (isPostgresBackend()) await ensureUserSessions(context.userId);
     if (isPostgresBackend()) await ensureProjectsLoaded(context.userId);
+    // 模型供应商按 userId 从 user_settings 懒加载；任何读取失败都不得回退到管理员配置。
+    if (isPostgresBackend()) await ensureModelSettingsLoaded(context.userId, context.role);
     return true;
   }));
 

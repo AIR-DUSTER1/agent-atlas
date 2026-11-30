@@ -34,6 +34,7 @@ export interface ModelRuntimeConfig {
 
 export type ModelRuntimeResolver = (
   selection: SubagentModelSelection,
+  userId?: string,
 ) => ModelRuntimeConfig | null;
 
 let resolver: ModelRuntimeResolver | null = null;
@@ -62,7 +63,8 @@ export function defaultModelRuntime(): ModelRuntimeConfig {
  */
 export function resolveModelRuntime(
   selection: SubagentModelSelection,
+  userId?: string,
 ): ModelRuntimeConfig | null {
-  if (resolver) return resolver(selection);
+  if (resolver) return resolver(selection, userId);
   return selection.mode === "inherit" ? defaultModelRuntime() : null;
 }

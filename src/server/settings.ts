@@ -47,6 +47,9 @@ import {
   type ReasoningSetting,
 } from "../reasoning.js";
 import { mergeConfig, readConfig } from "./config-store.js";
+import { isPostgresBackend } from "./persistence/postgres.js";
+import { currentUserContext, userContextOrLocal } from "./middleware/user-context.js";
+import { ModelSettingsScopeStore, type ScopedModelSettings } from "./model-settings-scope.js";
 import { maskKey, modelInfoCache, type GatewayModelInfo } from "./settings-cache.js";
 import { createContextWindowBudget } from "../context-window.js";
 import {
@@ -83,18 +86,133 @@ interface Provider {
   activeModelId: string;
 }
 
+type ModelSettingsState = ScopedModelSettings<Provider>;
+
 /** 未手填且网关未返回窗口时的安全默认值；仅影响展示与容量条，不发送给模型。 */
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 
+/**
+ * .env 快照必须在任何文件配置覆盖 config 之前捕获。
+ * PostgreSQL 模式下每个用户的默认供应商都从这里播种，不能从进程级 config
+ * 读取，否则管理员在设置页保存的 Key 会泄漏给其他用户。
+ */
+const ENV_MODEL_DEFAULTS = {
+  baseURL: config.baseURL,
+  apiKey: config.apiKey,
+  model: config.model,
+  protocol: config.protocol,
+  reasoning: { ...config.reasoning },
+};
+
+/** 文件后端仍是进程级单用户配置；PostgreSQL 后端按 userId 懒加载。 */
 let providers: Provider[] = [];
 let activeId: string | null = null;
+
+function scopedUserId(userId?: string): string {
+  return userId ?? currentUserContext()?.userId ?? userContextOrLocal().userId;
+}
+
+function stateForUser(userId?: string): ModelSettingsState {
+  return userModelSettings.state(userId);
+}
+
+function scopedProviders(userId?: string): Provider[] {
+  return isPostgresBackend() ? stateForUser(userId).providers : providers;
+}
+
+function scopedActiveId(userId?: string): string | null {
+  return isPostgresBackend() ? stateForUser(userId).activeId : activeId;
+}
+
+function setScopedActiveId(id: string | null, userId?: string): void {
+  if (isPostgresBackend()) stateForUser(userId).activeId = id;
+  else activeId = id;
+}
+
+/** 从 .env 快照生成独立状态，避免把某个用户保存后的 config 当成默认值。 */
+function envSeedState(): ModelSettingsState {
+  if (!ENV_MODEL_DEFAULTS.apiKey.trim()) return { providers: [], activeId: null };
+  const model: ModelEntry = {
+    id: randomUUID(),
+    name: ENV_MODEL_DEFAULTS.model,
+    modality: "text",
+    reasoning: { ...ENV_MODEL_DEFAULTS.reasoning },
+  };
+  const provider: Provider = {
+    id: randomUUID(),
+    name: "默认供应商（.env）",
+    baseURL: ENV_MODEL_DEFAULTS.baseURL,
+    apiKey: ENV_MODEL_DEFAULTS.apiKey,
+    protocol: ENV_MODEL_DEFAULTS.protocol,
+    models: [model],
+    activeModelId: model.id,
+  };
+  return { providers: [provider], activeId: provider.id };
+}
+
+/** 管理员首次升级到按用户模型配置时，把原 .web-config 供应商迁入管理员自己的作用域。 */
+function initialUserState(role: "admin" | "member"): ModelSettingsState {
+  if (role === "admin" && providers.length) {
+    return {
+      providers: structuredClone(providers),
+      activeId: providers.some((provider) => provider.id === activeId) ? activeId : providers[0].id,
+    };
+  }
+  return envSeedState();
+}
+
+function normalizeModelState(raw: unknown): ModelSettingsState {
+  const record = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {};
+  const list = Array.isArray(record.providers)
+    ? (record.providers as Array<Record<string, unknown>>)
+      .filter((provider) => provider && typeof provider.baseURL === "string" && /^https?:\/\//.test(provider.baseURL))
+      .map(normalizeProvider)
+    : [];
+  const selected = typeof record.activeId === "string" ? record.activeId : "";
+  return {
+    providers: list,
+    activeId: list.some((provider) => provider.id === selected) ? selected : list[0]?.id ?? null,
+  };
+}
+
+const userModelSettings = new ModelSettingsScopeStore<Provider>({
+  currentUserId: scopedUserId,
+  currentRole: () => currentUserContext()?.role ?? "member",
+  initial: (role) => initialUserState(role),
+  normalize: normalizeModelState,
+});
+
+/**
+ * PostgreSQL 多用户模式下，每个请求在进入业务前把自己的模型配置装进隔离缓存。
+ * 读取失败直接让请求失败，绝不回退到进程级管理员供应商。
+ */
+export async function ensureModelSettingsLoaded(
+  userId?: string,
+  role?: "admin" | "member",
+): Promise<void> {
+  await userModelSettings.ensure(userId, role);
+}
+
+function emptyModelRuntime(): ModelRuntimeConfig {
+  return {
+    label: "",
+    baseURL: "",
+    apiKey: "",
+    protocol: "openai",
+    model: "",
+    reasoning: { ...DEFAULT_REASONING },
+    requestTimeoutMs: config.modelRequestTimeoutMs,
+  };
+}
 
 /* ---------------------------------------------------------------------------
  * 受控访问器（供 settings-crud.ts 使用）：状态仍是本模块私有，外部只能经函数访问
  * ------------------------------------------------------------------------- */
-export function providersRef(): Provider[] { return providers; }
-export function activeIdRef(): string | null { return activeId; }
-export function setActiveIdRef(id: string | null): void { activeId = id; }
+export function providersRef(userId?: string): Provider[] { return scopedProviders(userId); }
+export function activeIdRef(userId?: string): string | null { return scopedActiveId(userId); }
+export function setActiveIdRef(id: string | null, userId?: string): void { setScopedActiveId(id, userId); }
 export type { Provider as ProviderRef, ModelEntry as ModelEntryRef };
 
 // 内部工具（部分以 *ForCrud 导出，供 settings-crud.ts 的写操作复用）
@@ -104,8 +222,9 @@ export function validBaseURLForCrud(url: string): string {
   return u;
 }
 
-export function activeProviderForCrud(): Provider | undefined {
-  return providers.find((p) => p.id === activeId);
+export function activeProviderForCrud(userId?: string): Provider | undefined {
+  const selected = scopedActiveId(userId);
+  return scopedProviders(userId).find((p) => p.id === selected);
 }
 
 export function activeModelOfForCrud(p: Provider | undefined): ModelEntry | undefined {
@@ -114,13 +233,16 @@ export function activeModelOfForCrud(p: Provider | undefined): ModelEntry | unde
 }
 
 /** 当前启用模型的显示名（usage 事件 / 统计页按模型聚合用；无配置时给空串） */
-export function getActiveModelLabel(): string {
-  const m = activeModelOfForCrud(activeProviderForCrud());
+export function getActiveModelLabel(userId?: string): string {
+  const m = activeModelOfForCrud(activeProviderForCrud(userId));
   return m ? (m.label || m.name) : "";
 }
 
 /** 把「启用的供应商 + 它的启用模型」真正套到运行时 config 上（llm.ts 建模型时读它） */
 export function applyActiveToConfigForCrud(): void {
+  // PostgreSQL 模式下 config 是进程共享的，绝不能把某个用户的供应商写进去。
+  // 主图/子代理使用 ModelRuntimeConfig 快照，不需要修改全局 config。
+  if (isPostgresBackend()) return;
   const p = activeProviderForCrud();
   if (!p) return;
   config.baseURL = p.baseURL;
@@ -136,6 +258,10 @@ export function applyActiveToConfigForCrud(): void {
 }
 
 export async function persistForCrud(): Promise<void> {
+  if (isPostgresBackend()) {
+    await userModelSettings.persist();
+    return;
+  }
   // merge 写入：只覆盖 providers/activeId，不碰同文件的 projects / externalAgents 等键
   await mergeConfig({ version: 2, providers, activeId });
 }
@@ -271,6 +397,7 @@ function normalizeProvider(raw: Record<string, unknown>): Provider {
 
 export async function loadSettings(): Promise<void> {
   // 必须经 config-store 读取：它会解密磁盘上的 API Key 密文并保持单一读写权威。
+  // PostgreSQL 模式只把这里的结果当作管理员首次迁移来源，绝不套进进程级 config。
   const parsed = await readConfig();
   const saved: Record<string, unknown> | null = Object.keys(parsed).length ? parsed : null;
   if (saved && Array.isArray(saved.providers) && saved.providers.length) {
@@ -281,7 +408,7 @@ export async function loadSettings(): Promise<void> {
     if (!providers.length) return seedFromEnv();
     const savedActive = typeof saved.activeId === "string" ? saved.activeId : "";
     activeId = providers.some((p) => p.id === savedActive) ? savedActive : providers[0].id;
-    applyActiveToConfigForCrud(); // ★ 启动时把启用中的供应商 + 模型真正套到 config 上
+    if (!isPostgresBackend()) applyActiveToConfigForCrud();
     return;
   }
 
@@ -289,8 +416,10 @@ export async function loadSettings(): Promise<void> {
     // ── 更老的单供应商平铺格式 → 迁移成一个档案 ──
     providers = [normalizeProvider({ ...saved, id: randomUUID(), name: "默认供应商" })];
     activeId = providers[0].id;
-    applyActiveToConfigForCrud();
-    await persistForCrud().catch(() => {});
+    if (!isPostgresBackend()) {
+      applyActiveToConfigForCrud();
+      await persistForCrud().catch(() => {});
+    }
     return;
   }
 
@@ -299,28 +428,10 @@ export async function loadSettings(): Promise<void> {
 
 /** 无文件：只有 .env 提供了可用 API Key 才播种供应商；否则保持空配置并进入 mock。 */
 function seedFromEnv(): void {
-  providers = [];
-  activeId = null;
-  if (!config.apiKey.trim()) {
-    config.reasoning = { ...DEFAULT_REASONING };
-    return;
-  }
-  const model: ModelEntry = {
-    id: randomUUID(),
-    name: config.model,
-    modality: "text",
-    reasoning: { ...DEFAULT_REASONING },
-  };
-  providers = [{
-    id: "default",
-    name: "默认供应商（.env）",
-    baseURL: config.baseURL,
-    apiKey: config.apiKey,
-    protocol: config.protocol,
-    models: [model],
-    activeModelId: model.id,
-  }];
-  activeId = providers[0].id;
+  const seeded = envSeedState();
+  providers = seeded.providers;
+  activeId = seeded.activeId;
+  if (!isPostgresBackend()) applyActiveToConfigForCrud();
 }
 
 // ---------------------------------------------------------------------------
@@ -370,16 +481,51 @@ export interface PublicProvider {
   models: PublicModel[];
 }
 
-export function listProviders(): PublicProvider[] {
-  return providers.map(toPublicForCrud);
+export function listProviders(userId?: string): PublicProvider[] {
+  return scopedProviders(userId).map((provider) => toPublicForCrud(provider, userId));
 }
 
-export function getActiveId(): string | null {
-  return activeId;
+export function getActiveId(userId?: string): string | null {
+  return scopedActiveId(userId);
 }
 
-export function getActiveModelId(): string | null {
-  return activeModelOfForCrud(activeProviderForCrud())?.id ?? null;
+export function getActiveModelId(userId?: string): string | null {
+  return activeModelOfForCrud(activeProviderForCrud(userId))?.id ?? null;
+}
+
+export interface ActiveProviderStatus {
+  hasKey: boolean;
+  keyMasked: string;
+  baseURL: string;
+  protocol: Protocol;
+}
+
+/** 当前用户启用供应商的公开状态；API Key 只给掩码。 */
+export function getActiveProviderStatus(userId?: string): ActiveProviderStatus {
+  const provider = activeProviderForCrud(userId);
+  return {
+    hasKey: Boolean(provider?.apiKey),
+    keyMasked: maskKey(provider?.apiKey ?? ""),
+    baseURL: provider?.baseURL ?? "",
+    protocol: provider?.protocol ?? "openai",
+  };
+}
+
+export function hasActiveModelKey(userId?: string): boolean {
+  return Boolean(activeProviderForCrud(userId)?.apiKey);
+}
+
+export function getActiveProtocol(userId?: string): Protocol {
+  return activeProviderForCrud(userId)?.protocol ?? "openai";
+}
+
+/**
+ * 启动门禁使用：PostgreSQL 模式还没有请求用户，不能读取某个用户作用域，
+ * 只证明实例存在 .env 或旧文件默认供应商，满足生产镜像启动条件。
+ */
+export function hasConfiguredModelProvider(): boolean {
+  if (!isPostgresBackend()) return Boolean(activeProviderForCrud()?.apiKey);
+  return Boolean(ENV_MODEL_DEFAULTS.apiKey.trim()) || providers.some((provider) => Boolean(provider.apiKey.trim()));
 }
 
 export function toPublicModelForCrud(p: Provider, m: ModelEntry): PublicModel {
@@ -414,7 +560,7 @@ export function toPublicModelForCrud(p: Provider, m: ModelEntry): PublicModel {
   };
 }
 
-export function toPublicForCrud(p: Provider): PublicProvider {
+export function toPublicForCrud(p: Provider, userId?: string): PublicProvider {
   const activeM = activeModelOfForCrud(p);
   return {
     id: p.id,
@@ -422,7 +568,7 @@ export function toPublicForCrud(p: Provider): PublicProvider {
     baseURL: p.baseURL,
     hasKey: Boolean(p.apiKey),
     keyMasked: maskKey(p.apiKey),
-    active: p.id === activeId,
+    active: p.id === activeIdRef(userId),
     protocol: p.protocol ?? "openai",
     model: activeM?.name ?? "",
     activeModelId: activeM?.id ?? null,
@@ -431,14 +577,14 @@ export function toPublicForCrud(p: Provider): PublicProvider {
 }
 
 /** 启用中供应商的模型能力（vision = 可接收图片输入） */
-export function getActiveModality(): "text" | "vision" {
-  return activeModelOfForCrud(activeProviderForCrud())?.modality ?? "text";
+export function getActiveModality(userId?: string): "text" | "vision" {
+  return activeModelOfForCrud(activeProviderForCrud(userId))?.modality ?? "text";
 }
 
 /** 启用中「供应商 + 模型」的上下文窗口长度（手动 > 网关 > 默认 200k）；
  *  没有任何启用模型时才返回 undefined。 */
-export function getContextWindowForActive(): number | undefined {
-  const p = activeProviderForCrud();
+export function getContextWindowForActive(userId?: string): number | undefined {
+  const p = activeProviderForCrud(userId);
   const m = activeModelOfForCrud(p);
   if (!p || !m) return undefined;
   if (m.manualContextWindow) return m.manualContextWindow;
@@ -449,8 +595,8 @@ export function getContextWindowForActive(): number | undefined {
  * 当前启用模型的思考等级状态（给前端渲染「等级下拉 + 说明」用）。
  * dialect 是 auto 时会带上解析结果，前端展示「自动识别为 XXX」。
  */
-export function getReasoningState() {
-  const p = activeProviderForCrud();
+export function getReasoningState(userId?: string) {
+  const p = activeProviderForCrud(userId);
   const m = activeModelOfForCrud(p);
   const setting: ReasoningSetting = { ...DEFAULT_REASONING, ...(m?.reasoning ?? {}) };
   const resolved = resolveReasoning(setting, { baseURL: p?.baseURL, model: m?.name, protocol: p?.protocol });
@@ -496,8 +642,8 @@ export interface GatewayProviderView {
 }
 
 /** 取供应商只读视图：传 id 取指定，不传取当前启用项 */
-export function getProviderViewForGateway(id?: string): GatewayProviderView | null {
-  const p = id ? providers.find((x) => x.id === id) : activeProviderForCrud();
+export function getProviderViewForGateway(id?: string, userId?: string): GatewayProviderView | null {
+  const p = id ? scopedProviders(userId).find((x) => x.id === id) : activeProviderForCrud(userId);
   return p ? { id: p.id, baseURL: p.baseURL, apiKey: p.apiKey, protocol: p.protocol } : null;
 }
 
@@ -519,15 +665,16 @@ export {
  * 子代理模型解析：固定模型必须仍存在于供应商配置中；inherit 使用当前
  * 主对话的「供应商 × 模型」实时快照。返回 null 时委派工具 fail-closed。
  */
-function resolveSubagentModelRuntime(selection: SubagentModelSelection): ModelRuntimeConfig | null {
+function resolveSubagentModelRuntime(selection: SubagentModelSelection, userId?: string): ModelRuntimeConfig | null {
   if (selection.mode === "inherit") {
-    const provider = activeProviderForCrud();
+    const provider = activeProviderForCrud(userId);
     const model = activeModelOfForCrud(provider);
-    if (!provider || !model) return defaultModelRuntime();
+    // PG 用户未配置模型时返回空快照，避免回落到进程级 config 中的管理员 Key。
+    if (!provider || !model) return isPostgresBackend() ? emptyModelRuntime() : defaultModelRuntime();
     return runtimeFromProviderModel(provider, model);
   }
 
-  const provider = providers.find((item) => item.id === selection.providerId);
+  const provider = scopedProviders(userId).find((item) => item.id === selection.providerId);
   const model = provider?.models.find((item) => item.id === selection.modelId);
   return provider && model ? runtimeFromProviderModel(provider, model) : null;
 }

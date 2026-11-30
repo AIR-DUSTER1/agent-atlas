@@ -10,8 +10,9 @@
 - 每个真实用户有独立 `userId`（`users.id`）
 - 会话 journal、LangGraph checkpoint、项目目录和用户设置都带 `user_id`（历史磁盘 journal 行沿用 `ownerId` 键，见 `session-store.ts` 序列化边界说明）
 - 业务查询在事务内设置 `app.user_id`，由 PostgreSQL RLS 做第二道隔离
-- 普通用户只能访问自己的会话、项目、checkpoint 和记忆 scope
-- 全局供应商、插件、MCP、技能、备份与诊断接口只允许管理员操作
+- 普通用户只能访问自己的会话、项目、checkpoint、记忆 scope 和模型供应商配置
+- 模型供应商按 `userId` 存入 `user_settings.modelConfig`，API Key 经 `DATA_KEY` 加密后落库
+- 插件、MCP、技能、备份与诊断接口只允许管理员操作
 
 当前仍**不是多实例高可用**：SSE 连接、限流、内存会话缓存和同会话流锁仍在单个进程内。数据库已经为后续多实例提供持久化基础，但滚动多副本之前还需要共享会话查询、分布式锁和对象存储迁移。
 
@@ -123,7 +124,7 @@ npm run user:create -- --name "Alice" --email alice@example.com
 | `session_journal_events` | 会话、轮次、审批、压缩事件 | 是 |
 | `checkpoint_rows` / `checkpoint_writes` | LangGraph 持久检查点 | 是 |
 | `projects` | 用户项目路径和云端仓库 | 是 |
-| `user_settings` | 当前用户设置（如 active project） | 是 |
+| `user_settings` | 当前用户设置：active project、按用户隔离的模型供应商与加密 API Key | 是 |
 | `memories` | 预留的 PostgreSQL 记忆投影 | 是 |
 | `users` / `auth_tokens` / `devices` | 账号与设备绑定 | 由认证层保护 |
 | `audit_events` | 审计事件 | 是 |
@@ -164,7 +165,8 @@ docker compose ... exec -T agent npm run data:check
 - [ ] `agent_app` 是 `NOSUPERUSER NOBYPASSRLS`
 - [ ] `STATE_BACKEND=postgres` 且 `/readyz` 包含 `database: true`
 - [ ] 用户 A 的 sessionId 在用户 B 下返回 404
-- [ ] 用户 A 不能修改全局供应商、插件、MCP、技能或备份
+- [ ] 用户 A 只能看到并修改自己的模型供应商，不能读取用户 B 的供应商或 Key
+- [ ] 用户 A 不能修改实例级插件、MCP、技能或备份
 - [ ] 项目目录在用户之间不可见
 - [ ] checkpoint 跨重启可恢复
 - [ ] 数据库备份与应用 `/data` 备份都通过恢复演练

@@ -20,6 +20,7 @@ import {
 } from "../../src/server/security/bootstrap-password.js";
 import { isSelfAdminMutation } from "../../src/server/routes/users.js";
 import { unauthenticatedAuthBody } from "../../src/server/routes/auth.js";
+import { isAdminOnlyApi } from "../../src/server/app.js";
 
 test("scrypt 哈希往返：正确密码通过，错误密码拒绝", async () => {
   const stored = await hashPassword("correct-horse-battery");
@@ -106,6 +107,16 @@ test("账户锁定：大小写不同的同一用户名共用同一计数与锁�
   clearAccountFailures(" admIn ");
   assert.equal(checkAccountLock("ADMIN", now + 130).locked, false);
   resetAccountLocksForTests();
+});
+
+test("模型供应商接口按用户作用域开放，用户管理仍保持管理员门禁", () => {
+  assert.equal(isAdminOnlyApi("/api/config", "GET"), false);
+  assert.equal(isAdminOnlyApi("/api/config/providers", "POST"), false);
+  assert.equal(isAdminOnlyApi("/api/config/providers/p1/models", "POST"), false);
+  assert.equal(isAdminOnlyApi("/api/config/activate", "POST"), false);
+  assert.equal(isAdminOnlyApi("/api/models", "POST"), false);
+  assert.equal(isAdminOnlyApi("/api/users", "GET"), true);
+  assert.equal(isAdminOnlyApi("/api/plugins/browser", "PATCH"), true);
 });
 
 test("用户管理：管理员不能禁用或降级自己", () => {
