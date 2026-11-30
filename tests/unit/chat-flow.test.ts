@@ -357,6 +357,27 @@ test("结论表按最终回答选择房源，并让已查询户型图跟房走",
   assert.deepEqual(media.properties.find((property) => property.houseId === "103154626720")?.images.map((image) => image.src), [IMAGE_ONE]);
 });
 
+test("结论表汇总回答里点名的多套房源，不因缺面积只留一套", () => {
+  // 真实事故：结论对比「当代美居 / 7080中心广场 / 逍遥小区」三套，
+  // 但后两句没复述面积，旧逻辑按「同句面积命中」过滤后表格只剩一套。
+  const listings = [
+    { id: "900000000001", title: "当代美居 · 2室1厅 · 84㎡", price: "2700元/月", area: "84㎡" },
+    { id: "900000000002", title: "7080中心广场 · 2室1厅 · 60㎡", price: "3000元/月", area: "60㎡" },
+    { id: "900000000003", title: "逍遥小区 · 2室1厅 · 70㎡", price: "3000元/月", area: "70㎡" },
+    { id: "900000000004", title: "无关小区 · 2室1厅 · 80㎡", price: "2500元/月", area: "80㎡" },
+  ];
+  const answer = "首选：当代美居（市北台东），¥2,700/月，2室1厅84㎡精装。取舍：7080中心广场（市北CBD）¥3,000/月、租期24个月；逍遥小区（市南大尧）¥3,000/月精装家电齐全。";
+  const media = collectEstateConclusionMedia([
+    estateToolPart("search-aggregate", "house_search", { action: "search", listings }),
+  ], answer);
+
+  assert.deepEqual(media.properties.map((property) => property.title), [
+    "当代美居 · 2室1厅 · 84㎡",
+    "7080中心广场 · 2室1厅 · 60㎡",
+    "逍遥小区 · 2室1厅 · 70㎡",
+  ]);
+});
+
 test("结论表识别简写租金，并只把真实 VR 链接放入结论", () => {
   const listings = [
     { id: "103155521758", title: "高科园居民一 · 2室1厅 · 91㎡", price: "2200元/月", area: "91㎡" },

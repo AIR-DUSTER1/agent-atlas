@@ -13,10 +13,13 @@
 import { ApiError, api } from "../../core/api.js";
 import { $ } from "../../core/dom.js";
 import { state } from "../../core/state.js";
-import type { BrowserDockSnapshot } from "../../stores/browser/browser-dock.js";
+import { toast } from "../../ui/toast.js";
+import type { BrowserDockSnapshot, BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
 import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
 const POLL_INTERVAL_MS = 1_200;
+/** 手动打开浏览器的默认首页：之后由用户在地址栏自行跳转（服务端仍过 SSRF 防线）。 */
+const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 
 /**
  * 聊天会话 UUID → 该会话的 Browser Use threadId。
@@ -71,6 +74,8 @@ function publish(partial: Partial<BrowserDockSnapshot> & { visible: boolean }): 
     stateTone: "",
     meta: "会话隔离 · 空闲 10 分钟自动关闭",
     screenshotSrc: "",
+    interactive: false,
+    emptyAction: false,
     emptyVisible: true,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -134,6 +139,7 @@ function applyPageState(page: BrowserPageState): void {
     meta: `更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`,
     stateText: page.error ? "页面异常" : page.busy ? "AI 操作中" : "实时连接",
     stateTone: page.error ? "" : page.busy ? "busy" : "live",
+    interactive: true,
     emptyVisible: Boolean(page.error),
     ...(shotChanged
       ? { screenshotSrc: `/api/browser/sessions/${encodeURIComponent(page.sessionId)}/screenshot?v=${page.updatedAt}` }
@@ -166,6 +172,9 @@ function applyJobView(view: JobLiveView): void {
     meta: `已采集 ${view.collected} 条 · ${new Date(view.startedAt).toLocaleTimeString()} 开始`,
     stateText: view.message,
     stateTone: "busy",
+    // 求职登录/采集画面也开放手动操作：无头容器里用户只能通过这里填验证码、
+    // 完成站点安全验证（登录页本身由设置弹窗内的登录窗口承载）。
+    interactive: true,
     ...(frameChanged && hasFrame ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
     emptyVisible: !hasFrame,
     ...(hasFrame
@@ -410,7 +419,23 @@ async function navigateDock(rawUrl: string): Promise<void> {
     });
     return;
   }
-  if (!dockSessionId) return;
+  // 侧边栏还没打开浏览器时，地址栏直接输入网址也能拉起会话（ensure 不存在才新建）。
+  if (!dockSessionId) {
+    const owner = normalizeChatSessionId(state.currentId);
+    const chat = owner ? state.sessions.find((item) => item.id === owner) : undefined;
+    const threadId = chat?.threadId;
+    if (!owner || !threadId) {
+      toast("请先新建对话，再打开浏览器");
+      return;
+    }
+    await api(`/api/browser/sessions/${encodeURIComponent(threadId)}/ensure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    openBrowserDock(threadId, owner);
+    return;
+  }
   await api(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}/navigate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -418,11 +443,125 @@ async function navigateDock(rawUrl: string): Promise<void> {
   });
 }
 
+/**
+ * 用户在右侧画面手动操作（点击/输入/按键/滚动/清空）。
+ * - Browser Use 会话：走会话 operate 端点（认证 + 设备隔离 + 串行队列）；
+ * - 求职登录/采集画面：走 job 端点（无头容器里这是填短信验证码、过安全验证的唯一入口）。
+ * 输入内容可能是账号密码/验证码，这里不打印、不落任何日志。
+ */
+async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
+  try {
+    if (jobMode) {
+      await api("/api/job/browser/operate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      void refreshJobView();
+      return true;
+    }
+    if (!dockSessionId) return false;
+    await api(`/api/browser/sessions/${encodeURIComponent(dockSessionId)}/operate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    // 立即拉一次新画面；轮询在 1.2s 后本来也会到，这里让用户操作即时可见。
+    void refreshBrowserDock();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 右上角浏览器侧边栏的「打开浏览器」：不经过 Agent，直接为当前会话打开 Browser Use 画面。
+ * - 已有绑定：只恢复画面，绝不把用户正在看的页面导航走；
+ * - 服务端 ensure：会话存在只刷新画面，不存在才建并打开默认首页；
+ * - 地址栏之后可继续手动跳转（仍走 SSRF 防线）。
+ */
+async function openManualBrowser(): Promise<void> {
+  const owner = normalizeChatSessionId(state.currentId);
+  if (!owner) {
+    toast("请先新建对话，再打开浏览器");
+    return;
+  }
+  const chat = state.sessions.find((item) => item.id === owner);
+  const threadId = chat?.threadId;
+  if (!threadId) {
+    toast("当前会话还没有 threadId，请先发送一条消息再打开浏览器", "error");
+    return;
+  }
+  const bound = browserDockByChat.get(owner);
+  if (bound) {
+    openBrowserDock(bound, owner);
+    return;
+  }
+  try {
+    await api(`/api/browser/sessions/${encodeURIComponent(threadId)}/ensure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: MANUAL_BROWSER_HOME }),
+    });
+  } catch (err) {
+    toast(`打开浏览器失败：${err instanceof Error ? err.message : String(err)}`, "error");
+    return;
+  }
+  openBrowserDock(threadId, owner);
+}
+
+/**
+ * 右上角按钮点开侧边栏但还没有浏览器时显示的「选择打开浏览器」空态。
+ * 这不是错误页：画面区说明可以手动打开或等 Agent 接管，并给一个打开按钮。
+ */
+function showBrowserChooser(): void {
+  dockGeneration += 1;
+  jobMode = false;
+  jobBoundSession = null;
+  dockSessionId = null;
+  dockOwnerSessionId = normalizeChatSessionId(state.currentId);
+  lastUpdatedAt = 0;
+  stopPolling();
+  publish({
+    visible: true,
+    title: "浏览器",
+    url: "about:blank",
+    stateText: "未打开",
+    stateTone: "",
+    meta: "侧边栏 · 可手动操作，也可由 Agent 接管",
+    screenshotSrc: "",
+    interactive: false,
+    emptyVisible: true,
+    emptyTitle: "打开一个浏览器",
+    emptyDetail: "在右侧画面里手动访问网页、登录，或等 Agent 调用 Browser Use",
+    emptyAction: true,
+  });
+  $("main")?.classList.add("browser-open");
+}
+
+/** 右上角「浏览器侧边栏」：已展开则收起，否则恢复当前会话画面或显示打开选择。 */
+function toggleBrowserSidebar(): void {
+  if (lastSnapshot?.visible) {
+    hideDockShell();
+    return;
+  }
+  const owner = normalizeChatSessionId(state.currentId);
+  const bound = owner ? browserDockByChat.get(owner) : undefined;
+  if (owner && bound) {
+    openBrowserDock(bound, owner);
+    return;
+  }
+  showBrowserChooser();
+}
+
 export function bindBrowserDock(): void {
   window.__agentatlasBrowserDockCommands = {
     close: closeDockSession,
     navigate: (url: string) => { void navigateDock(url).catch(() => {}); },
+    operate: operateDock,
+    open: () => { void openManualBrowser(); },
   };
+  $("browser-sidebar-btn")?.addEventListener("click", () => toggleBrowserSidebar());
   // 面板挂载一次（幂等）：启动即挂上空态，首次 openBrowserDock 直接可见。
   void import("./browser-dock-vue.js")
     .then((m) => m.mountBrowserDockVue())

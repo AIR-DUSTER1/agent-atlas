@@ -16,12 +16,23 @@ export interface ToolStopResult {
   action?: string;
 }
 
-/** 允许触发 stopAgent 的工具白名单：只有这些工具自己声明的强停语义才生效，
- *  防止任意 ToolMessage 文本恰好返回 JSON 就切断本轮并注入 loginUrl（审核报告 P1-14）。 */
-const STOP_TOOL_ALLOWLIST = new Set([
+/**
+ * 会访问贝壳、可能因登录态失效返回 authRequired + stopAgent 的房产工具。
+ * 早先白名单只登记 house_lookup / house_market，主查询 house_search 的登录失败
+ * 不被识别 → 回答被反思反复回炉（真实事故：租房 Agent 把同一条登录说明重说三遍）。
+ * 白名单只放本项目自己的工具，仍满足审核报告 P1-14 的边界：任意 ToolMessage
+ * 文本恰好返回 JSON 不能切断本轮，只有这些工具显式声明 stopAgent 才生效。
+ */
+const ESTATE_STOP_TOOLS = [
+  "house_search",
   "house_lookup",
   "house_market",
-]);
+  "house_agents",
+  "house_appoint",
+  "house_contact",
+] as const;
+
+const STOP_TOOL_ALLOWLIST = new Set<string>([...ESTATE_STOP_TOOLS]);
 
 function messageText(content: BaseMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -57,6 +68,66 @@ function parseToolStopResult(content: BaseMessage["content"]): ToolStopResult | 
 /** 导出给测试与其它模块复用：单个 ToolMessage 是否允许触发 stopAgent。 */
 export function toolCanStopAgent(name: unknown): boolean {
   return typeof name === "string" && STOP_TOOL_ALLOWLIST.has(name);
+}
+
+/**
+ * 需要用户先处理、模型无法靠换措辞补救的工具失败。
+ * 与 stopAgent 的区别：这类失败仍允许模型给出解释性回答（例如求职采集登录预检
+ * 中止时说明「去哪个入口登录、或先采个大概」），只是反思节点不得把它当
+ * 「任务未完成」反复回炉。
+ */
+export interface ToolUserActionBlocker {
+  kind: "login" | "config" | "wait";
+  tool: string;
+}
+
+/**
+ * 允许声明「需要用户处理 / 等待」的工具白名单。贝壳工具与求职采集同属外部站点，
+ * 登录态失效、数据目录不可写、服务限流冷却都不是换措辞能解决的。
+ */
+const BLOCKER_TOOL_ALLOWLIST = new Set<string>([...ESTATE_STOP_TOOLS, "job_collect"]);
+
+/**
+ * 本轮（最后一条 HumanMessage 之后）是否已有工具结果明确要求用户先处理。
+ *
+ * 真实事故：求职采集因智联招聘未登录中止、租房搜索因贝壳登录失效中止，结论已经
+ * 写明登录步骤，反思节点仍判「没有数据、任务未完成」并回炉；temperature=0 的模型
+ * 每轮原样重说同一段话，用户看到三条重复回答。登录拦截、配置不可写、服务冷却
+ * 都属于「人没处理 / 时间没到之前模型无能为力」。
+ */
+export function latestTurnToolBlocker(messages: readonly BaseMessage[]): ToolUserActionBlocker | null {
+  let turnStart = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.getType() === "human") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  for (let index = turnStart; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (!message || message.getType() !== "tool") continue;
+    const name = (message as { name?: unknown }).name;
+    if (typeof name !== "string" || !BLOCKER_TOOL_ALLOWLIST.has(name)) continue;
+    const text = messageText(message.content).trim();
+    if (!text.startsWith("{") || !text.endsWith("}")) continue;
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (payload.authRequired === true || (Array.isArray(payload.needsLogin) && payload.needsLogin.length > 0)) {
+      return { kind: "login", tool: name };
+    }
+    // 贝壳限流冷却：工具明确给出 retryAfterMs，任何重试都必须等时间过去。
+    if (payload.cooldownActive === true || (typeof payload.retryAfterMs === "number" && payload.retryAfterMs > 0)) {
+      return { kind: "wait", tool: name };
+    }
+    if (payload.retryable === false) {
+      return { kind: "config", tool: name };
+    }
+  }
+  return null;
 }
 
 export function latestToolStopResult(messages: readonly BaseMessage[]): ToolStopResult | null {

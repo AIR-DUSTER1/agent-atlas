@@ -19,6 +19,7 @@ import {
 } from "./job-model.js";
 import { checkJobListHealth } from "./job-health.js";
 import { attachJobLivePage, beginJobLive, endJobLive, getJobLivePage, updateJobLive } from "./job-live.js";
+import { applyBrowserUserAction, type BrowserUserAction } from "./browser-input.js";
 import { assertAllowedHttpUrl } from "../url-guard.js";
 import { cleanJd } from "./job-jdtext.js";
 import { userContextOrLocal } from "./middleware/user-context.js";
@@ -33,6 +34,9 @@ const COOL_DELAY_MS = 7_000;
 const PLATFORM_GAP_MS = 4_000;
 const DETAIL_TEXT_LIMIT = 20_000;
 const LOGIN_TIMEOUT_MS = 4 * 60_000 + 30_000;
+/** 求职浏览器视口；登录窗口的点击坐标按这个尺寸从截图换算，改动需同步前端。 */
+const JOB_BROWSER_VIEWPORT = { width: 1400, height: 900 } as const;
+const USER_ACTION_SETTLE_MS = 450;
 /** 桌面端默认可见；无显示服务器的 Linux/容器自动转无头，避免直接启动失败。 */
 export const JOB_HEADLESS = (() => {
   const configured = process.env.JOB_BROWSER_HEADLESS?.trim();
@@ -233,7 +237,7 @@ export async function withPersistentBrowser<T>(
         executablePath: executable,
         headless,
         locale: "zh-CN",
-        viewport: { width: 1400, height: 900 },
+        viewport: JOB_BROWSER_VIEWPORT,
         acceptDownloads: false,
         args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
         timeout: BROWSER_LAUNCH_TIMEOUT_MS,
@@ -287,6 +291,19 @@ export async function navigateJobLivePage(rawUrl: string): Promise<string> {
   if (!page) throw new Error("当前没有正在进行的采集或登录，没有可导航的页面");
   await goto(page, url, 1_500);
   return url;
+}
+
+/**
+ * 用户在求职登录/采集画面里手动操作（短信验证码、扫码确认、站点安全验证）。
+ * 与 navigateJobLivePage 一样直连 page、不进全局采集队列：登录流程本身占着队列，
+ * 排队会让所有输入等到登录超时之后才生效，等于登录窗口不可用（Docker 部署的真实故障）。
+ */
+export async function operateJobLivePage(input: BrowserUserAction): Promise<void> {
+  const page = getJobLivePage();
+  if (!page) throw new Error("当前没有正在进行的登录或采集，无法操作浏览器");
+  await applyBrowserUserAction(page, input, JOB_BROWSER_VIEWPORT);
+  updateJobLive({ message: "正在接收手动操作" });
+  await sleep(USER_ACTION_SETTLE_MS);
 }
 
 function blockedReason(url: string): string {

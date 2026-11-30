@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Command, MemorySaver } from "@langchain/langgraph";
-import { HumanMessage, AIMessage } from "@langchain/core/messages";
+import { HumanMessage, AIMessage, ToolMessage } from "@langchain/core/messages";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { BaseChatModel } from "@langchain/core/language_models/chat_models";
@@ -20,6 +20,11 @@ import { generalProfile } from "../../src/agent/general.js";
 import { estateProfile } from "../../src/agent/estate.js";
 import { calculator } from "../../src/tools.js";
 import { AGENT_RECURSION_LIMIT } from "../../src/config.js";
+import { latestTurnToolBlocker } from "../../src/agent/turn-stop.js";
+import { createReviewNode } from "../../src/agent/workflow/nodes/review.js";
+import { CONTINUOUS_REVIEW_PROMPT, REVIEW_PROMPT } from "../../src/agent/workflow/prompts.js";
+import type { WorkflowRuntime } from "../../src/agent/workflow/runtime.js";
+import type { WorkflowStateType } from "../../src/agent/workflow/state.js";
 
 const testProfile: AgentProfile = {
   id: "general",
@@ -48,16 +53,73 @@ const stoppingTool = tool(
 const stoppingToolProfile: AgentProfile = { ...testProfile, tools: [stoppingTool] };
 
 /**
+ * 模拟求职采集登录预检中止：返回 needsLogin，但不带 stopAgent —— 模型仍需要
+ * 用自己的话讲清「去哪个入口登录」。守反思节点不得把这种阻塞当成任务失败回炉。
+ */
+const jobLoginBlockedTool = tool(
+  async () => JSON.stringify({
+    ok: false,
+    summary: "已中止采集：智联招聘未登录。请到「设置 → 插件 → 求职岗位」登录后再采集。",
+    needsLogin: ["智联招聘"],
+  }),
+  {
+    name: "job_collect",
+    description: "测试用求职采集工具",
+    schema: z.object({ houseId: z.string().optional() }),
+  },
+);
+
+const jobLoginBlockedProfile: AgentProfile = { ...testProfile, id: "job", tools: [jobLoginBlockedTool] };
+
+/** 模拟贝壳登录失效：主查询 house_search 返回 authRequired + stopAgent（此前不在白名单）。 */
+const estateLoginStoppedTool = tool(
+  async () => JSON.stringify({
+    error: "贝壳鉴权未通过：当前用户的 Key 可能已失效或已过期，请在登录卡中重新扫码获取并保存。",
+    authRequired: true,
+    loginUrl: "https://building.ke.com/?action=get-key&source=agentatlas",
+    loginOpened: true,
+    stopAgent: true,
+  }),
+  {
+    name: "house_search",
+    description: "测试用贝壳搜索工具",
+    schema: z.object({ houseId: z.string().optional() }),
+  },
+);
+
+const estateLoginStoppedProfile: AgentProfile = { ...testProfile, id: "estate", tools: [estateLoginStoppedTool] };
+
+/** 模拟贝壳服务限流冷却：没有 stopAgent，但明确要求等待 retryAfterMs 后再试。 */
+const estateCooldownTool = tool(
+  async () => JSON.stringify({
+    ok: false,
+    error: "房源数据服务暂时繁忙，系统已暂停当前用户的同源查询。请等待约 60 秒后再试。",
+    failureKind: "temporary_unavailable",
+    retryAfterMs: 60_000,
+    cooldownActive: true,
+  }),
+  {
+    name: "house_search",
+    description: "测试用贝壳冷却工具",
+    schema: z.object({ houseId: z.string().optional() }),
+  },
+);
+
+const estateCooldownProfile: AgentProfile = { ...testProfile, id: "estate", tools: [estateCooldownTool] };
+
+/**
  * 可脚本化的工具调用假模型：响应为 "TOOL" 时发一次 calculator 调用（直接执行，
  * 不触发审批也不触碰风险评估模型），否则按原文输出。用来模拟「连续回炉期间
  * 每轮都有工具动作」——这正是空转熔断保持清零的前提。
  */
 class ScriptedToolCallModel extends BaseChatModel {
   private script: string[];
+  private toolName: string;
 
-  constructor(responses: string[]) {
+  constructor(responses: string[], toolName = "house_lookup") {
     super({});
     this.script = [...responses];
+    this.toolName = toolName;
   }
 
   _llmType(): string {
@@ -69,7 +131,7 @@ class ScriptedToolCallModel extends BaseChatModel {
     const message: AIMessage = next === "TOOL"
       ? new AIMessage({
           content: "",
-          tool_calls: [{ name: "house_lookup", args: { houseId: "test-1" }, id: `call_${this.script.length}`, type: "tool_call" }],
+          tool_calls: [{ name: this.toolName, args: { houseId: "test-1" }, id: `call_${this.script.length}`, type: "tool_call" }],
         })
       : new AIMessage(next);
     return { generations: [{ text: "", message }] };
@@ -475,4 +537,254 @@ test("分析提示词禁止「正文追问」：必填前提缺失必须走 ques
   const { jobProfile } = await import("../../src/agent/job.js");
   assert.match(jobProfile.analystGuidance ?? "", /questions 必须非空/);
   assert.match(jobProfile.analystGuidance ?? "", /禁止判 understood=true 后在回答正文里追问/);
+});
+
+test("工具要求先登录且回答已说明时，反思直接收口，不再原样回炉", async () => {
+  // 真实事故：job_collect 登录预检中止，结论已写明「去设置→插件→求职岗位登录」，
+  // 反思仍判「没采集到岗位」不通过；temperature=0 的模型每轮重说同一段，
+  // 用户看到三条一模一样的回答。登录阻塞只能由用户处理，反思必须直接收口。
+  const answer = "需要登录后才能继续：智联招聘未登录。请打开「设置 → 插件 → 求职岗位」登录后回复「继续」。";
+  const agentFake = new ScriptedToolCallModel(
+    ["TOOL", answer, "不应出现的第三次回答"],
+    "job_collect",
+  );
+  const analystFake = new FakeListChatModel({
+    responses: [JSON.stringify({ understood: true, brief: "采集青岛 Java 岗位", questions: [], plan: null })],
+  });
+  const reviewerFake = new FakeListChatModel({
+    responses: Array.from({ length: 3 }, () =>
+      JSON.stringify({ passes: false, reason: "没有采集到岗位", feedback: "请继续采集" })),
+  });
+  const graph = createWorkflowGraph(jobLoginBlockedProfile, {
+    agent: agentFake as unknown as WorkflowChatModel,
+    analyst: analystFake as unknown as WorkflowChatModel,
+    reviewer: reviewerFake as unknown as WorkflowChatModel,
+  }, { checkpointer: new MemorySaver() });
+  const result = await graph.invoke(
+    { messages: [new HumanMessage("帮我采集青岛 Java 岗位")] },
+    { configurable: { thread_id: `job-login-${randomUUID()}` } },
+  ) as unknown as { messages: BaseMessage[]; reviewAttempts: number };
+
+  const texts = result.messages.map((message) => String(message.content));
+  assert.equal(texts.filter((text) => text === answer).length, 1, "登录说明只能出现一次");
+  assert.equal(texts.includes("不应出现的第三次回答"), false, "反思不得把登录阻塞回炉给模型");
+  assert.equal(result.reviewAttempts, 1);
+});
+
+test("需要用户处理的工具判定：登录/配置阻塞命中，普通失败、历史轮次与非白名单工具不命中", () => {
+  const human = new HumanMessage("帮我采集青岛 Java 岗位");
+  const ai = new AIMessage({
+    content: "",
+    tool_calls: [{ name: "job_collect", args: {}, id: "c1", type: "tool_call" }],
+  });
+  const login = new ToolMessage({
+    content: JSON.stringify({ needsLogin: ["智联招聘"] }),
+    tool_call_id: "c1",
+    name: "job_collect",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, login]), { kind: "login", tool: "job_collect" });
+
+  const config = new ToolMessage({
+    content: JSON.stringify({ retryable: false, error: "数据目录不可写" }),
+    tool_call_id: "c1",
+    name: "job_collect",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, config]), { kind: "config", tool: "job_collect" });
+
+  const plain = new ToolMessage({
+    content: JSON.stringify({ ok: false, summary: "采集失败：站点超时" }),
+    tool_call_id: "c1",
+    name: "job_collect",
+  });
+  assert.equal(latestTurnToolBlocker([human, ai, plain]), null, "普通失败仍走正常反思");
+
+  // 上一轮的阻塞结果不能带到新回合：用户重新开口后重新判定。
+  assert.equal(
+    latestTurnToolBlocker([human, ai, login, new HumanMessage("先采个大概"), new AIMessage("好的")]),
+    null,
+  );
+
+  // 只有白名单工具能声明「需要用户处理」，防止任意工具结果劫持反思。
+  const other = new ToolMessage({
+    content: JSON.stringify({ needsLogin: ["x"] }),
+    tool_call_id: "c1",
+    name: "job_query",
+  });
+  assert.equal(latestTurnToolBlocker([human, ai, other]), null);
+});
+
+test("house_search 返回登录失效时立即收尾，不再回炉", async () => {
+  // 真实事故：房产 Agent 主查询走 house_search，登录失效时同样返回
+  // authRequired + stopAgent，但 stopAgent 白名单原先只有 house_lookup /
+  // house_market → 回到模型回答 → 反思回炉，登录说明被重复三遍。
+  const agentFake = new ScriptedToolCallModel(["TOOL", "不应出现的第二次回答"], "house_search");
+  const analystFake = new FakeListChatModel({
+    responses: [JSON.stringify({ understood: true, brief: "在青岛找租房", questions: [], plan: null })],
+  });
+  const reviewerFake = new FakeListChatModel({
+    responses: [JSON.stringify({ passes: true, reason: "无需反思", feedback: "" })],
+  });
+  const graph = createWorkflowGraph(estateLoginStoppedProfile, {
+    agent: agentFake as unknown as WorkflowChatModel,
+    analyst: analystFake as unknown as WorkflowChatModel,
+    reviewer: reviewerFake as unknown as WorkflowChatModel,
+  }, { checkpointer: new MemorySaver() });
+  const result = await graph.invoke(
+    { messages: [new HumanMessage("帮我在青岛找租房")] },
+    { configurable: { thread_id: `estate-stop-${randomUUID()}` } },
+  ) as unknown as { messages: BaseMessage[] };
+
+  const texts = result.messages.map((message) => String(message.content));
+  assert.equal(texts.includes("不应出现的第二次回答"), false, "登录失效不应回到模型继续回答");
+  const last = result.messages.at(-1);
+  assert.equal(last?.getType(), "ai");
+  assert.match(String(last?.content), /请按以下步骤恢复/);
+});
+
+test("贝壳限流冷却：结论说明等待后反思收口，不再回炉", async () => {
+  // 限流冷却不是「回答没写好」，而是任何重试都必须等时间过去；反思回炉只会让
+  // 模型把同一句「请等待 N 秒」重说三遍。
+  const answer = "贝壳数据服务暂时繁忙，已进入冷却，请等待约 60 秒后再试，我不会马上重复查询。";
+  const agentFake = new ScriptedToolCallModel(["TOOL", answer, "不应出现的第三次回答"], "house_search");
+  const analystFake = new FakeListChatModel({
+    responses: [JSON.stringify({ understood: true, brief: "在青岛找租房", questions: [], plan: null })],
+  });
+  const reviewerFake = new FakeListChatModel({
+    responses: Array.from({ length: 3 }, () =>
+      JSON.stringify({ passes: false, reason: "没有查到房源", feedback: "请继续查询" })),
+  });
+  const graph = createWorkflowGraph(estateCooldownProfile, {
+    agent: agentFake as unknown as WorkflowChatModel,
+    analyst: analystFake as unknown as WorkflowChatModel,
+    reviewer: reviewerFake as unknown as WorkflowChatModel,
+  }, { checkpointer: new MemorySaver() });
+  const result = await graph.invoke(
+    { messages: [new HumanMessage("帮我在青岛找租房")] },
+    { configurable: { thread_id: `estate-wait-${randomUUID()}` } },
+  ) as unknown as { messages: BaseMessage[]; reviewAttempts: number };
+
+  const texts = result.messages.map((message) => String(message.content));
+  assert.equal(texts.filter((text) => text === answer).length, 1, "等待说明只能出现一次");
+  assert.equal(texts.includes("不应出现的第三次回答"), false);
+  assert.equal(result.reviewAttempts, 1);
+});
+
+test("需要用户处理的工具判定：冷却等待命中，普通失败不命中", () => {
+  const human = new HumanMessage("帮我在青岛找租房");
+  const ai = new AIMessage({
+    content: "",
+    tool_calls: [{ name: "house_search", args: {}, id: "c1", type: "tool_call" }],
+  });
+  const cooldown = new ToolMessage({
+    content: JSON.stringify({ ok: false, cooldownActive: true, retryAfterMs: 60_000 }),
+    tool_call_id: "c1",
+    name: "house_search",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, cooldown]), { kind: "wait", tool: "house_search" });
+
+  const plain = new ToolMessage({
+    content: JSON.stringify({ ok: false, error: "贝壳查询失败" }),
+    tool_call_id: "c1",
+    name: "house_search",
+  });
+  assert.equal(latestTurnToolBlocker([human, ai, plain]), null);
+});
+
+/** 直接驱动反思节点：只填节点实际读取的运行时字段，避免为单测建整张图。 */
+function reviewRuntime(reviewer: WorkflowChatModel): WorkflowRuntime {
+  return {
+    reviewerModel: reviewer,
+    reviewPrompt: REVIEW_PROMPT,
+    continuousReviewPrompt: CONTINUOUS_REVIEW_PROMPT,
+    options: {},
+    observeModel: () => undefined,
+  } as unknown as WorkflowRuntime;
+}
+
+function reviewState(overrides: Partial<WorkflowStateType>): WorkflowStateType {
+  return {
+    messages: [],
+    requirementBrief: "在青岛找租房并对比",
+    clarificationHistory: "",
+    reviewFeedback: "",
+    reviewAttempts: 0,
+    continuousMode: false,
+    idleReviewRounds: 0,
+    lastReviewMessageCount: 0,
+    workflowPlan: null,
+    ...overrides,
+  } as unknown as WorkflowStateType;
+}
+
+test("反思：流程步骤 failed 且回答说明原因时收口，不再要求继续", async () => {
+  // 流程契约允许把数据缺失的步骤标 failed；反思规则若继续把 failed 当未完成，
+  // 两者互相矛盾 → 同一段结论被反复回炉（真实事故：房源对比结论重复三遍）。
+  const reviewerFake = new FakeListChatModel({
+    responses: [JSON.stringify({ passes: true, reason: "数据缺失已在回答里说明", feedback: "" })],
+  });
+  const node = createReviewNode(reviewRuntime(reviewerFake as unknown as WorkflowChatModel));
+  const plan = {
+    id: "plan-1",
+    revision: 2,
+    goal: "在青岛找租房并对比",
+    status: "running",
+    activeStepId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    steps: [
+      { id: "step-1", title: "搜索候选", status: "completed" },
+      { id: "step-2", title: "补充详情", status: "failed", note: "新贵都A区详情缺失" },
+    ],
+  };
+  const result = await node(reviewState({
+    messages: [
+      new HumanMessage("帮我找青岛租房并对比"),
+      new AIMessage("首选当代美居 ¥2,700/月；7080 中心广场 ¥3,000/月；逍遥小区 ¥3,000/月；新贵都A区详情缺失。"),
+    ],
+    workflowPlan: plan as never,
+  }) as never, {});
+
+  assert.equal(result.reviewFeedback, "");
+  assert.equal((result as { workflowPlan?: { status?: string } }).workflowPlan?.status, "failed");
+});
+
+test("反思：同一段结论原样重复时直接收口，不再回炉", async () => {
+  const answer = "首选当代美居 ¥2,700/月；取舍 7080 中心广场 ¥3,000/月；风险：阳台未标注。";
+  let calls = 0;
+  const reviewer: WorkflowChatModel = {
+    invoke: async () => {
+      calls += 1;
+      return new AIMessage(JSON.stringify({ passes: false, reason: "未完成", feedback: "请继续" }));
+    },
+  };
+  const node = createReviewNode(reviewRuntime(reviewer));
+  const result = await node(reviewState({
+    messages: [new HumanMessage("帮我找青岛租房"), new AIMessage(answer), new AIMessage(answer)],
+  }) as never, {});
+
+  assert.equal(result.reviewFeedback, "");
+  assert.equal(calls, 0, "重复结论不应再调用反思模型");
+});
+
+test("反思：跨回合相同回答不触发重复熔断", async () => {
+  const answer = "首选当代美居 ¥2,700/月。";
+  let calls = 0;
+  const reviewer: WorkflowChatModel = {
+    invoke: async () => {
+      calls += 1;
+      return new AIMessage(JSON.stringify({ passes: false, reason: "没覆盖新要求", feedback: "请补充 7080 的方案" }));
+    },
+  };
+  const node = createReviewNode(reviewRuntime(reviewer));
+  const result = await node(reviewState({
+    messages: [
+      new HumanMessage("第一问"),
+      new AIMessage(answer),
+      new HumanMessage("再问一遍并补充对比"),
+      new AIMessage(answer),
+    ],
+  }) as never, {});
+
+  assert.equal(calls, 1, "跨回合重复回答仍应走正常反思");
+  assert.match(String(result.reviewFeedback), /请补充 7080 的方案/);
 });

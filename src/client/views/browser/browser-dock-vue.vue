@@ -15,6 +15,7 @@ import { Button } from "antdv-next";
 import AntdvProvider from "../../ui/antdv-provider.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useBrowserDockStore } from "../../stores/browser/browser-dock.js";
+import type { BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
 import { state } from "../../core/state.js";
 
 const store = useBrowserDockStore();
@@ -51,6 +52,33 @@ function onError(): void {
 function close(): void {
   window.__agentatlasBrowserDockCommands?.close?.();
 }
+
+/** 侧边栏未打开浏览器时，空态里的「打开浏览器」。 */
+function openBrowser(): void {
+  window.__agentatlasBrowserDockCommands?.open?.();
+}
+
+// ---------------------------------------------------------------------------
+// 用户手动操作：画面点击/滚动/输入都走共享组合式函数（与求职登录窗口同一套
+// 坐标换算与节流）。interactive 由快照声明：Browser Use 会话与求职登录/采集
+// 画面为 true，避免未就绪时把点击投给错误目标。
+// ---------------------------------------------------------------------------
+import { useLiveBrowserInput } from "../../modules/live-browser-input.js";
+
+const operable = computed(() => visible.value && snapshot.value?.interactive === true);
+
+function operate(input: BrowserDockUserInput): Promise<boolean> {
+  return window.__agentatlasBrowserDockCommands?.operate?.(input) ?? Promise.resolve(false);
+}
+
+const {
+  text: typeText,
+  clickScreen,
+  wheelScreen,
+  submitText,
+  pressKey,
+  clearField,
+} = useLiveBrowserInput(operate, operable);
 
 // ---------------------------------------------------------------------------
 // 地址栏点击编辑：默认只读 span（e2e 文本契约），点击换成 input，回车提交导航。
@@ -142,7 +170,27 @@ onUnmounted(() => {
         @click="startEdit"
         @keydown.enter.prevent="startEdit"
       >{{ url }}</span>
-      <span class="browser-dock-owner">AI 控制</span>
+      <span class="browser-dock-owner">{{ operable ? "AI 控制 · 可手动操作" : "AI 控制" }}</span>
+    </div>
+    <div class="browser-dock-inputbar" :class="{ disabled: !operable }">
+      <!-- 手动操作只对 Browser Use 会话开放：先点画面里的输入框拿到焦点，再在这里
+           输入文字；回车只发送文本，不代替页面里的提交动作。 -->
+      <input
+        id="browser-dock-type"
+        v-model="typeText"
+        class="browser-dock-type"
+        type="text"
+        :disabled="!operable"
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="输入文字到浏览器当前聚焦的输入框"
+        placeholder="点击页面输入框后，在此输入文字"
+        @keydown.enter.prevent="submitText"
+      />
+      <Button id="browser-dock-type-send" size="small" :disabled="!operable || !typeText" @click="submitText">输入</Button>
+      <Button id="browser-dock-key-enter" size="small" :disabled="!operable" title="向页面发送回车" @click="pressKey('Enter')">回车</Button>
+      <Button id="browser-dock-key-tab" size="small" :disabled="!operable" title="向页面发送 Tab，切换输入焦点" @click="pressKey('Tab')">Tab</Button>
+      <Button id="browser-dock-clear" size="small" :disabled="!operable" title="清空页面当前聚焦的输入框" @click="clearField">清空</Button>
     </div>
     <div class="browser-dock-canvas">
       <img
@@ -150,13 +198,17 @@ onUnmounted(() => {
         :class="{ ready: screenReady }"
         :src="screenshotSrc || undefined"
         alt="Browser Use 当前页面画面"
+        :title="operable ? '点击画面即可操作页面；滚轮可翻页' : '等待 Agent 打开网页'"
         @load="onLoad"
         @error="onError"
+        @click="clickScreen"
+        @wheel.prevent="wheelScreen"
       />
       <div id="browser-dock-empty" class="browser-dock-empty" :style="{ visibility: snapshot?.emptyVisible === false ? 'hidden' : 'visible' }">
         <i class="ui-icon" data-icon="Globe" aria-hidden="true"></i>
         <strong>{{ snapshot?.emptyTitle ?? '等待 Agent 打开网页' }}</strong>
         <span>{{ snapshot?.emptyDetail ?? '浏览器画面会在这里实时更新' }}</span>
+        <Button v-if="snapshot?.emptyAction" id="browser-dock-open" size="small" type="primary" @click="openBrowser">打开浏览器</Button>
       </div>
     </div>
     <footer class="browser-dock-foot">

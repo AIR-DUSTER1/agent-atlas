@@ -30,16 +30,32 @@ export interface BrowserDockSnapshot {
   meta: string;
   /** 截图画面的地址（带 updatedAt 版本参数；空串 = 尚无画面）。 */
   screenshotSrc: string;
+  /** 是否允许用户手动操作（Browser Use 会话与求职登录/采集画面都支持）。 */
+  interactive?: boolean;
+  /** 空态是否显示「打开浏览器」按钮（右上角侧边栏的未打开状态）。 */
+  emptyAction?: boolean;
   emptyVisible: boolean;
   emptyTitle: string;
   emptyDetail: string;
 }
+
+/** 用户在右侧画面里的手动操作（坐标按 1280×800 视口换算后提交）。 */
+export type BrowserDockUserInput =
+  | { action: "click"; x: number; y: number }
+  | { action: "type"; text: string }
+  | { action: "press"; key: string }
+  | { action: "scroll"; deltaY: number }
+  | { action: "clear" };
 
 /** 组件侧的命令入口（由 legacy 轮询器注册，Vue 只负责触发）。 */
 export interface BrowserDockCommands {
   close?: () => void;
   /** 地址栏手动导航：job 源走采集画面端点，Browser Use 会话走会话导航端点。 */
   navigate?: (url: string) => void;
+  /** 用户手动操作浏览器；返回 false 表示当前画面不可操作（job 源 / 会话已关闭）。 */
+  operate?: (input: BrowserDockUserInput) => Promise<boolean>;
+  /** 侧边栏未打开状态下的「打开浏览器」按钮。 */
+  open?: () => void;
 }
 
 declare global {

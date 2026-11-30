@@ -106,12 +106,12 @@ import {
 } from "./routes/rag.js";
 import { handleEstateExport, handleGetBeikeInstall, handleGetEstate, handleSaveBeikeKey, handleStartBeikeInstall, handleStartBeikeLogin } from "./routes/estate.js";
 import { beikeKeyBodySchema, beikeOpBodySchema } from "./routes/estate.js";
-import { handleGetJob, handleJobBrowserNavigate, handleJobBrowserScreenshot, handleJobBrowserView, handleJobDiagnose, handleJobDoctor, handleJobLogin, handleSaveJob } from "./routes/job.js";
-import { jobConfigBodySchema, jobNavigateBodySchema, jobPlatformBodySchema } from "./routes/job.js";
+import { handleGetJob, handleJobBrowserNavigate, handleJobBrowserOperate, handleJobBrowserScreenshot, handleJobBrowserView, handleJobDiagnose, handleJobDoctor, handleJobLogin, handleSaveJob } from "./routes/job.js";
+import { jobConfigBodySchema, jobNavigateBodySchema, jobOperateBodySchema, jobPlatformBodySchema } from "./routes/job.js";
 import {
-  handleBrowserClose, handleBrowserNavigate, handleBrowserScreenshot, handleBrowserState, handleBrowserStatus,
+  handleBrowserClose, handleBrowserEnsure, handleBrowserNavigate, handleBrowserOperate, handleBrowserScreenshot, handleBrowserState, handleBrowserStatus,
 } from "./routes/browser-use.js";
-import { browserCloseBodySchema, browserNavigateBodySchema } from "./routes/browser-use.js";
+import { browserCloseBodySchema, browserEnsureBodySchema, browserNavigateBodySchema, browserOperateBodySchema } from "./routes/browser-use.js";
 import { chatBodySchema, handleChat, handleResume, resumeBodySchema } from "./routes/chat.js";
 import { handleStaticMap } from "./map-static.js";
 import {
@@ -686,7 +686,10 @@ export function createApp(): Hono<AppEnv> {
   app.get("/api/browser/sessions/:id/screenshot", guarded(async (c, sessionId) => { handleBrowserScreenshot(c.env.outgoing, sessionId); }));
   app.post("/api/browser/sessions/:id", jsonBody(browserCloseBodySchema), guarded(async (c, sessionId) => { await handleBrowserClose(c.env.outgoing, c.env.incoming, sessionId); }));
   app.post("/api/browser/sessions/:id/navigate", jsonBody(browserNavigateBodySchema), guarded(async (c, sessionId) => { await handleBrowserNavigate(c.env.outgoing, c.env.incoming, sessionId); }));
+  app.post("/api/browser/sessions/:id/ensure", jsonBody(browserEnsureBodySchema), guarded(async (c, sessionId) => { await handleBrowserEnsure(c.env.outgoing, c.env.incoming, sessionId); }));
+  app.post("/api/browser/sessions/:id/operate", jsonBody(browserOperateBodySchema), guarded(async (c, sessionId) => { await handleBrowserOperate(c.env.outgoing, c.env.incoming, sessionId); }));
   app.post("/api/job/browser/navigate", jsonBody(jobNavigateBodySchema), withBody(async (c) => { await handleJobBrowserNavigate(c.env.outgoing, c.env.incoming); }));
+  app.post("/api/job/browser/operate", jsonBody(jobOperateBodySchema), withBody(async (c) => { await handleJobBrowserOperate(c.env.outgoing, c.env.incoming); }));
 
   // ── 15m. 结论地图静态代理（批次 3 时留在 dispatch，随批次 10 一并收编）──
   app.get("/api/map/static", withBody(async (c) => {

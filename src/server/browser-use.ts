@@ -18,6 +18,11 @@ import {
   resetBrowserRuntimeForTests,
 } from "./browser-runtime.js";
 import { log } from "./logging.js";
+import {
+  applyBrowserUserAction, assertBrowserKey, type BrowserUserAction,
+} from "./browser-input.js";
+
+export type { BrowserUserAction, BrowserUserActionName } from "./browser-input.js";
 
 const MAX_SESSIONS = 3;
 const IDLE_TTL_MS = 10 * 60_000;
@@ -408,6 +413,24 @@ export async function snapshotBrowser(rawSessionId: unknown): Promise<BrowserToo
   return enqueue(session, () => captureAndSnapshot(session));
 }
 
+/**
+ * 手动打开浏览器：会话已存在就只刷新画面（绝不把用户当前页面导航走），
+ * 不存在才用给定 URL 新建。避免客户端先 GET 探测再决定导航 —— 探测必然 404，
+ * 浏览器控制台每次手动打开都留一条红字（真实体验问题）。
+ */
+export async function ensureBrowserSession(
+  rawSessionId: unknown,
+  rawUrl: string,
+): Promise<BrowserToolResult & { created: boolean }> {
+  const sessionId = normalizeBrowserSessionId(rawSessionId);
+  if (sessions.has(sessionId)) {
+    const result = await snapshotBrowser(sessionId);
+    return { ...result, created: false };
+  }
+  const result = await openBrowser(sessionId, rawUrl, false);
+  return { ...result, created: true };
+}
+
 export async function navigateBrowser(
   rawSessionId: unknown,
   action: "back" | "forward",
@@ -450,11 +473,7 @@ export async function actOnBrowser(
   return enqueue(session, async () => {
     const page = latestPage(session);
     if (action === "press") {
-      const key = String(input.key || "").trim();
-      if (!/^(?:[A-Za-z0-9]|Arrow(?:Up|Down|Left|Right)|Enter|Escape|Tab|Backspace|Delete|Home|End|PageUp|PageDown|Space)(?:\+(?:[A-Za-z0-9]|Shift|Control|Alt|Meta))*$/.test(key)) {
-        throw new Error("key 格式非法：示例 Enter、Tab、Control+L");
-      }
-      await page.keyboard.press(key);
+      await page.keyboard.press(assertBrowserKey(input.key));
     } else {
       const ref = String(input.ref || "").trim();
       const locator = elementLocator(session, ref);
@@ -484,6 +503,24 @@ export async function scrollBrowser(
   return enqueue(session, async () => {
     await latestPage(session).mouse.wheel(0, delta);
     await new Promise((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
+    return captureAndSnapshot(session);
+  });
+}
+
+/** 用户在右侧画面里手动操作浏览器：点击、输入、按键、滚动、清空聚焦输入框。 */
+/**
+ * 用户手动操作与 AI 动作走同一条 enqueue 串行队列，避免两路输入同时抢焦点。
+ * 隐私边界：输入文本可能是账号/密码/验证码，审计只记录动作名，绝不记录内容。
+ */
+export async function userActOnBrowser(
+  rawSessionId: unknown,
+  input: BrowserUserAction,
+): Promise<BrowserToolResult> {
+  const session = requireSession(rawSessionId);
+  return enqueue(session, async () => {
+    await applyBrowserUserAction(latestPage(session), input, VIEWPORT);
+    await new Promise((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
+    writeAudit("browser.userAction", { sessionId: session.id, action: input.action });
     return captureAndSnapshot(session);
   });
 }

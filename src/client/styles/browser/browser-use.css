@@ -84,6 +84,20 @@ input.browser-dock-url-input {
 input.browser-dock-url-input:focus { outline: none; border-color: var(--accent); }
 .browser-dock-owner { flex: none; color: var(--accent); font-size: 10.5px; }
 
+/* 手动操作栏：点击画面输入框后，在这里打字；回车只投递文本，不提交页面表单。 */
+.browser-dock-inputbar {
+  min-height: 38px; padding: 5px 12px; display: flex; align-items: center; gap: 6px;
+  border-bottom: 1px solid var(--border-soft); background: var(--bg);
+}
+.browser-dock-inputbar.disabled { opacity: .55; }
+.browser-dock-type {
+  flex: 1; min-width: 0; padding: 5px 9px; border: 1px solid var(--border-soft);
+  border-radius: 7px; background: var(--bg-input); color: var(--text-2);
+  font: 11.5px var(--mono);
+}
+.browser-dock-type:focus { outline: none; border-color: var(--accent); color: var(--text); }
+.browser-dock-type::placeholder { color: var(--text-3); }
+
 .browser-dock-canvas {
   position: relative; flex: 1; min-height: 0; padding: 12px;
   display: grid; place-items: center; overflow: hidden;
@@ -94,7 +108,7 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
   border: 1px solid var(--border); border-radius: 8px; background: #fff;
   box-shadow: 0 16px 42px rgba(0,0,0,.32);
 }
-#browser-dock-screen.ready { display: block; }
+#browser-dock-screen.ready { display: block; cursor: pointer; }
 .browser-dock-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 7px; text-align: center;

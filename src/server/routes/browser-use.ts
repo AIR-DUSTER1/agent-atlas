@@ -6,8 +6,8 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  closeBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
-  openBrowser,
+  closeBrowserSession, ensureBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
+  openBrowser, userActOnBrowser, type BrowserUserAction,
 } from "../browser-use.js";
 import { parsedJsonOf, BodyTooLargeError, respondBadRequest } from "../middleware/http-body.js";
 import { z } from "zod";
@@ -18,6 +18,19 @@ export const browserNavigateBodySchema = z.object({
 }).passthrough();
 // close 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
 export const browserCloseBodySchema = z.object({}).passthrough();
+// 用户手动操作：动作枚举与坐标/文本形状在 schema 层先拦，语义范围由服务层校验。
+export const browserOperateBodySchema = z.object({
+  action: z.enum(["click", "type", "press", "scroll", "clear"], {
+    error: "action 必须是 click / type / press / scroll / clear",
+  }),
+  x: z.number({ error: "x 必须是数字" }).optional(),
+  y: z.number({ error: "y 必须是数字" }).optional(),
+  text: z.string({ error: "text 必须是字符串" }).optional(),
+  key: z.string({ error: "key 必须是字符串" }).optional(),
+  deltaY: z.number({ error: "deltaY 必须是数字" }).optional(),
+}).passthrough();
+// 手动打开浏览器与导航同一形状（url 只在新建会话时需要），单独导出别名。
+export const browserEnsureBodySchema = browserNavigateBodySchema;
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
@@ -85,6 +98,46 @@ export async function handleBrowserNavigate(
     if (!url) throw new Error("请输入要访问的网址");
     const result = await openBrowser(rawSessionId, url, false);
     sendJson(res, 200, { ok: true, url: result.state.url, title: result.state.title });
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * POST /api/browser/sessions/:id/ensure —— 侧栏手动打开浏览器。
+ * 已存在的会话只刷新画面，不导航；不存在才按给定 URL 新建。
+ */
+export async function handleBrowserEnsure(
+  res: ServerResponse,
+  req: IncomingMessage,
+  rawSessionId: string,
+): Promise<void> {
+  try {
+    const body = parsedJsonOf<{ url?: unknown }>(req)!;
+    const url = typeof body.url === "string" ? body.url.trim() : "";
+    const result = await ensureBrowserSession(rawSessionId, url);
+    sendJson(res, 200, { ok: true, created: result.created, state: result.state });
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * POST /api/browser/sessions/:id/operate —— 用户在右侧画面手动操作浏览器。
+ * 会话归属仍由 app.ts 的 guardBrowserSession 校验（设备/userId 隔离），
+ * 输入内容不落日志、不写审计；动作经同一串行队列，排队执行。
+ */
+export async function handleBrowserOperate(
+  res: ServerResponse,
+  req: IncomingMessage,
+  rawSessionId: string,
+): Promise<void> {
+  try {
+    const body = parsedJsonOf<BrowserUserAction>(req)!;
+    const result = await userActOnBrowser(rawSessionId, body);
+    sendJson(res, 200, { ok: true, state: result.state });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

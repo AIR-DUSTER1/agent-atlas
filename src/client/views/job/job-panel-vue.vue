@@ -8,8 +8,11 @@
 <script setup lang="ts">
 import { Button, Input } from "antdv-next";
 import AntdvProvider from "../../ui/antdv-provider.vue";
-import { computed, onMounted, onUnmounted, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { JOB_PLATFORMS, useJobStore } from "../../stores/job/job.js";
+import { api } from "../../core/api.js";
+import { useLiveBrowserInput } from "../../modules/live-browser-input.js";
+import type { BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
 import { registerJobOpenHook, registerJobCloseHook } from "./job.js";
 
 const store = useJobStore();
@@ -78,11 +81,86 @@ async function save(): Promise<void> {
  * 因为找二维码干等 5 分钟。这里按平台给出准确指引。
  */
 const LOGIN_METHOD_HINT: Record<string, string> = {
-  boss: "请在浏览器窗口里用手机扫码",
-  zhilian: "智联没有二维码：请在浏览器窗口里填写手机号并获取短信验证码",
-  job51: "请在浏览器窗口里用手机号 + 密码或验证码登录",
-  liepin: "请在浏览器窗口里用手机号 + 验证码登录，或扫码",
+  boss: "请在登录窗口里用手机扫码",
+  zhilian: "智联没有二维码：请在登录窗口里填写手机号并获取短信验证码",
+  job51: "请在登录窗口里用手机号 + 密码或验证码登录",
+  liepin: "请在登录窗口里用手机号 + 验证码登录，或扫码",
 };
+
+// ---------------------------------------------------------------------------
+// 登录窗口：Docker 无显示服务器时登录浏览器是无头的，必须把实时画面嵌进弹窗
+// 才能填手机号/短信验证码。轮询只在登录请求进行中开启（loggingInPlatform）。
+// 画面点击/输入复用 Browser Use 的共享组合式函数，坐标按 1400×900 视口换算。
+// ---------------------------------------------------------------------------
+interface JobLoginLiveView {
+  phase: string;
+  platform: string;
+  message: string;
+  url: string;
+  frameId: number;
+}
+
+const loginLive = ref<JobLoginLiveView | null>(null);
+let loginPollTimer: ReturnType<typeof setInterval> | null = null;
+
+const loginLiveVisible = computed(() => Boolean(store.loggingInPlatform));
+const loginLiveMessage = computed(() => loginLive.value?.message || "正在打开登录页…");
+const loginShot = computed(() => {
+  const view = loginLive.value;
+  return view && view.frameId > 0 ? `/api/job/browser/screenshot?v=${view.frameId}` : "";
+});
+
+async function refreshLoginLive(): Promise<void> {
+  try {
+    const data = await api<{ view: JobLoginLiveView | null }>("/api/job/browser/view");
+    if (data.view?.phase === "login") loginLive.value = data.view;
+  } catch {
+    // 登录页尚未就绪：保留上一帧，下一次轮询继续。
+  }
+}
+
+function stopLoginWatch(): void {
+  if (loginPollTimer) clearInterval(loginPollTimer);
+  loginPollTimer = null;
+  loginLive.value = null;
+}
+
+function startLoginWatch(): void {
+  stopLoginWatch();
+  void refreshLoginLive();
+  loginPollTimer = setInterval(() => { void refreshLoginLive(); }, 1_200);
+}
+
+watch(() => store.loggingInPlatform, (platform) => {
+  if (platform) startLoginWatch();
+  else stopLoginWatch();
+});
+onUnmounted(stopLoginWatch);
+
+/** 登录窗口的手动操作：输入内容可能是账号/密码/验证码，不打印、不落日志。 */
+async function operateLogin(input: BrowserDockUserInput): Promise<boolean> {
+  try {
+    await api("/api/job/browser/operate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    void refreshLoginLive();
+    return true;
+  } catch (err) {
+    store.setStatus(`✗ ${(err as Error).message}`, "err");
+    return false;
+  }
+}
+
+const {
+  text: loginText,
+  clickScreen: loginClick,
+  wheelScreen: loginWheel,
+  submitText: loginSubmit,
+  pressKey: loginPress,
+  clearField: loginClear,
+} = useLiveBrowserInput(operateLogin, loginLiveVisible);
 
 async function login(platform: { id: string; label: string }): Promise<void> {
   const hint = LOGIN_METHOD_HINT[platform.id] ?? "请在浏览器窗口里完成登录";
@@ -204,14 +282,49 @@ onMounted(() => {
 
     <div class="field-label ext-head">平台登录 <em class="key-state">BOSS直聘必须登录，其余建议登录</em></div>
     <p class="settings-note" style="margin-top:0;">
-      点按钮会拉起独立浏览器打开对应平台登录页，请扫码。登录态按当前用户隔离保存在数据目录的 <code>.profile/u-*</code>，
-      之后同一用户的采集流程会复用，不会串用其他账号的 Cookie。采集时会出现独立浏览器窗口，遇到站点安全验证可在窗口中完成；未登录时 BOSS直聘列表页通常会被拦截。
+      点按钮会在服务端打开对应平台登录页：本机有桌面时同时弹出可见窗口；Docker / 无显示服务器时登录页直接显示在下方「登录窗口」里，可点击、输入手机号和短信验证码。登录态按当前用户隔离保存在数据目录的 <code>.profile/u-*</code>，
+      之后同一用户的采集流程会复用，不会串用其他账号的 Cookie。未登录时 BOSS直聘列表页通常会被拦截。
     </p>
     <div id="job-platforms" class="job-platforms">
       <Button v-for="platform in JOB_PLATFORMS" :key="platform.id" class="ui-button job-login-btn" :aria-label="`登录 ${platform.label}`" :disabled="store.loggingInPlatform === platform.id" @click="login(platform)">
         <i class="ui-icon" data-icon="ExternalLink" aria-hidden="true" style="--icon-size: 13px"></i>
         {{ store.loggingInPlatform === platform.id ? `${platform.label} 等待扫码…` : `登录 ${platform.label}` }}
       </Button>
+    </div>
+
+    <div v-if="loginLiveVisible" id="job-login-live" class="job-login-live">
+      <div class="job-login-live-head">
+        <strong>登录窗口</strong>
+        <span class="job-login-live-state" role="status" aria-live="polite">{{ loginLiveMessage }}</span>
+      </div>
+      <div class="job-login-live-canvas">
+        <img
+          v-if="loginShot"
+          :src="loginShot"
+          alt="招聘平台登录页面，可点击操作"
+          title="点击画面即可操作登录页；滚轮可翻页"
+          @click="loginClick"
+          @wheel.prevent="loginWheel"
+        />
+        <p v-else class="settings-note">正在打开登录页…（Docker 无显示服务器时，这里就是唯一可见的登录窗口）</p>
+      </div>
+      <div class="job-login-live-controls">
+        <input
+          v-model="loginText"
+          class="job-login-type"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="输入文字到登录页当前聚焦的输入框"
+          placeholder="点击登录页里的手机号/验证码输入框后，在这里输入"
+          @keydown.enter.prevent="loginSubmit"
+        />
+        <Button size="small" :disabled="!loginText" @click="loginSubmit">输入</Button>
+        <Button size="small" @click="loginPress('Enter')">回车</Button>
+        <Button size="small" @click="loginPress('Tab')">Tab</Button>
+        <Button size="small" @click="loginClear">清空</Button>
+      </div>
+      <p class="settings-note">先在上方画面点手机号/验证码输入框，再在输入栏打字；收到短信后填验证码并点登录。登录成功后窗口自动收起。</p>
     </div>
 
     <div class="kb-footer-actions">

@@ -24,6 +24,7 @@ function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnap
     stateTone: "live",
     meta: "更新于 10:00:00 · 会话隔离",
     screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=1",
+    interactive: true,
     emptyVisible: false,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -173,5 +174,57 @@ describe("Browser Use 画面", () => {
     await flushPromises();
     expect(document.querySelector(".browser-dock-url-input")).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("手动操作栏：输入文字、回车与清空只发命令意图，成功后清空输入框", async () => {
+    const operate = vi.fn().mockResolvedValue(true);
+    window.__agentatlasBrowserDockCommands = { operate };
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+
+    const input = document.getElementById("browser-dock-type") as HTMLInputElement;
+    expect(input.disabled).toBe(false);
+    input.value = "13800000000";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    // v-model 更新是异步的：按钮的 :disabled 依赖 typeText，必须先等一拍再点，
+    // 否则点到的是仍处于 disabled 状态的按钮（原生按钮不派发 click）。
+    await flushPromises();
+    document.getElementById("browser-dock-type-send")!.dispatchEvent(new Event("click", { bubbles: true }));
+    await flushPromises();
+    expect(operate).toHaveBeenCalledWith({ action: "type", text: "13800000000" });
+    expect(input.value).toBe("");
+
+    document.getElementById("browser-dock-key-enter")!.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(operate).toHaveBeenCalledWith({ action: "press", key: "Enter" });
+    document.getElementById("browser-dock-clear")!.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(operate).toHaveBeenCalledWith({ action: "clear" });
+  });
+
+  it("快照未声明 interactive 时手动操作栏禁用", async () => {
+    window.__agentatlasBrowserDock = snapshot({
+      interactive: false,
+      sessionId: "",
+      screenshotSrc: "",
+      title: "岗位采集",
+    });
+    await mountAndSettle();
+    expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("空态声明 emptyAction 时显示「打开浏览器」并只发 open 命令", async () => {
+    const open = vi.fn();
+    window.__agentatlasBrowserDockCommands = { open };
+    window.__agentatlasBrowserDock = snapshot({
+      interactive: false,
+      emptyVisible: true,
+      emptyAction: true,
+      emptyTitle: "打开一个浏览器",
+      emptyDetail: "在右侧画面里手动访问网页、登录",
+    });
+    await mountAndSettle();
+    const button = document.getElementById("browser-dock-open");
+    expect(button).toBeTruthy();
+    button!.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
