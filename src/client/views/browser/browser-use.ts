@@ -13,10 +13,13 @@
 import { ApiError, api } from "../../core/api.js";
 import { $ } from "../../core/dom.js";
 import { state } from "../../core/state.js";
+import { toast } from "../../ui/toast.js";
 import type { BrowserDockSnapshot, BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
 import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
 const POLL_INTERVAL_MS = 1_200;
+/** 手动打开浏览器的默认首页：之后由用户在地址栏自行跳转（服务端仍过 SSRF 防线）。 */
+const MANUAL_BROWSER_HOME = "https://www.baidu.com/";
 
 /**
  * 聊天会话 UUID → 该会话的 Browser Use threadId。
@@ -454,12 +457,56 @@ async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
   }
 }
 
+/**
+ * 侧栏「打开浏览器」：不经过 Agent，直接为当前会话打开 Browser Use 画面。
+ * - 已有绑定/服务端会话：只恢复画面，绝不把用户正在看的页面导航走；
+ * - 没有会话：新建并打开默认首页，地址栏可继续手动跳转（仍走 SSRF 防线）。
+ */
+async function openManualBrowser(): Promise<void> {
+  const owner = normalizeChatSessionId(state.currentId);
+  if (!owner) {
+    toast("请先新建对话，再打开浏览器");
+    return;
+  }
+  const chat = state.sessions.find((item) => item.id === owner);
+  const threadId = chat?.threadId;
+  if (!threadId) {
+    toast("当前会话还没有 threadId，请先发送一条消息再打开浏览器", "error");
+    return;
+  }
+  const bound = browserDockByChat.get(owner);
+  if (bound) {
+    openBrowserDock(bound, owner);
+    return;
+  }
+  try {
+    await api(`/api/browser/sessions/${encodeURIComponent(threadId)}`);
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 404) {
+      toast(`打开浏览器失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      return;
+    }
+    try {
+      await api(`/api/browser/sessions/${encodeURIComponent(threadId)}/navigate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: MANUAL_BROWSER_HOME }),
+      });
+    } catch (navErr) {
+      toast(`打开浏览器失败：${navErr instanceof Error ? navErr.message : String(navErr)}`, "error");
+      return;
+    }
+  }
+  openBrowserDock(threadId, owner);
+}
+
 export function bindBrowserDock(): void {
   window.__agentatlasBrowserDockCommands = {
     close: closeDockSession,
     navigate: (url: string) => { void navigateDock(url).catch(() => {}); },
     operate: operateDock,
   };
+  $("manual-browser-btn")?.addEventListener("click", () => { void openManualBrowser(); });
   // 面板挂载一次（幂等）：启动即挂上空态，首次 openBrowserDock 直接可见。
   void import("./browser-dock-vue.js")
     .then((m) => m.mountBrowserDockVue())

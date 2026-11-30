@@ -43,6 +43,27 @@
 }
 #new-chat-btn:hover { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 11%, transparent); }
 
+/* 侧栏手动打开浏览器：不依赖 Agent 调用 Browser Use，用户可自己登录/浏览。 */
+#manual-browser-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  margin-top: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text-2);
+  font: 12px var(--sans);
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+#manual-browser-btn:hover { border-color: var(--border); color: var(--text); background: var(--bg-hover); }
+#manual-browser-btn .ui-icon { --icon-size: 13px; color: var(--accent); }
+
 /* ---------- 项目切换器（本地 💻 / 云端 ☁️） ---------- */
 .project-switch { position: relative; margin-top: 8px; }
 .project-menu {
