@@ -11,7 +11,7 @@
   - 截图 img 的 ready 类由 load/error 事件驱动（CSS 用 display 控制可见性）。
 -->
 <script setup lang="ts">
-import { Button } from "antdv-next";
+import { Button, Switch } from "antdv-next";
 import AntdvProvider from "../../ui/antdv-provider.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useBrowserDockStore } from "../../stores/browser/browser-dock.js";
@@ -20,6 +20,7 @@ import { state } from "../../core/state.js";
 
 const store = useBrowserDockStore();
 const screenReady = ref(false);
+const controlBusy = ref(false);
 
 const snapshot = computed(() => store.snapshot);
 // 这是跨会话渲染的最后一道防线：即使后台事件误把快照推上来，只要 owner
@@ -58,6 +59,17 @@ function openBrowser(): void {
   window.__agentatlasBrowserDockCommands?.open?.();
 }
 
+/** 开关的 checked 表示 AI 控制；切换失败时由 legacy 层提示原因。 */
+async function toggleControl(checked: boolean): Promise<void> {
+  if (!controlSwitchVisible.value || controlBusy.value) return;
+  controlBusy.value = true;
+  try {
+    await window.__agentatlasBrowserDockCommands?.setControl?.(checked ? "agent" : "user");
+  } finally {
+    controlBusy.value = false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 用户手动操作：画面点击/滚动/输入都走共享组合式函数（与求职登录窗口同一套
 // 坐标换算与节流）。interactive 由快照声明：Browser Use 会话与求职登录/采集
@@ -65,7 +77,13 @@ function openBrowser(): void {
 // ---------------------------------------------------------------------------
 import { useLiveBrowserInput } from "../../modules/live-browser-input.js";
 
-const operable = computed(() => visible.value && snapshot.value?.interactive === true);
+const operable = computed(() =>
+  visible.value
+  && snapshot.value?.interactive === true
+  && snapshot.value?.controlMode === "user"
+);
+const controlSwitchVisible = computed(() => visible.value && snapshot.value?.controlSwitchVisible === true);
+const agentControlled = computed(() => snapshot.value?.controlMode !== "user");
 
 function operate(input: BrowserDockUserInput): Promise<boolean> {
   return window.__agentatlasBrowserDockCommands?.operate?.(input) ?? Promise.resolve(false);
@@ -170,7 +188,18 @@ onUnmounted(() => {
         @click="startEdit"
         @keydown.enter.prevent="startEdit"
       >{{ url }}</span>
-      <span class="browser-dock-owner">{{ operable ? "AI 控制 · 可手动操作" : "AI 控制" }}</span>
+      <div v-if="controlSwitchVisible" class="browser-dock-control">
+        <span class="browser-dock-control-label">{{ agentControlled ? "AI 操作" : "用户操作" }}</span>
+        <Switch
+          id="browser-dock-control-switch"
+          class="browser-dock-control-switch"
+          :checked="agentControlled"
+          :loading="controlBusy"
+          :disabled="!snapshot?.interactive"
+          aria-label="切换浏览器控制权：AI 操作或用户操作"
+          @update:checked="toggleControl"
+        />
+      </div>
     </div>
     <div class="browser-dock-inputbar" :class="{ disabled: !operable }">
       <!-- 手动操作只对 Browser Use 会话开放：先点画面里的输入框拿到焦点，再在这里
@@ -198,7 +227,9 @@ onUnmounted(() => {
         :class="{ ready: screenReady }"
         :src="screenshotSrc || undefined"
         alt="Browser Use 当前页面画面"
-        :title="operable ? '点击画面即可操作页面；滚轮可翻页' : '等待 Agent 打开网页'"
+        :title="operable
+          ? '点击画面即可操作页面；滚轮可翻页'
+          : agentControlled ? '当前由 AI 控制；切换为用户操作后可手动点击' : '等待页面就绪'"
         @load="onLoad"
         @error="onError"
         @click="clickScreen"

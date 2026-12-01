@@ -310,7 +310,7 @@ export function workflowPlanPrompt(plan: WorkflowPlanSnapshot | null): string {
     "1. 复杂任务（需要两个以上可验证步骤、多次工具调用或明确依赖顺序）在开始执行前，必须单独调用 update_workflow_plan 创建 2-8 步流程；简单问答、单次查询和纯计算不要创建流程。",
     "2. 创建参数：{\"goal\":\"一句话目标\",\"steps\":[{\"id\":\"step-1\",\"title\":\"可验证动作\"}]}；创建后先等工具返回，再执行步骤。",
     "3. 每个步骤开始/结束时调用 update_workflow_plan：{\"updates\":[{\"stepId\":\"step-1\",\"status\":\"completed\",\"note\":\"证据或结果\"},{\"stepId\":\"step-2\",\"status\":\"in_progress\"}]}；只有一个步骤进行中。",
-    "4. completed 必须有真实工具结果或明确产出支撑；失败标 failed，跳过标 skipped 并写明原因。全部步骤结束后才能收尾。",
+    "4. completed 必须有真实工具结果或明确产出支撑；失败标 failed，跳过标 skipped 并写明原因。全部步骤结束后才能收尾。浏览器工具返回 browserSkipped 时，当前步骤必须标 skipped，最终结论写明已完成结果、跳过动作和原因。",
     "5. 规划调用必须单独发起，不要和 terminal、write_file、browser 等业务工具放在同一批。",
     "6. 收尾前必须单独调用 update_workflow_plan 封口：完成项标 completed；数据缺失或确实无法完成的步骤标 skipped / failed 并写原因，禁止把 in_progress 留给反思节点。",
   ];

@@ -399,6 +399,9 @@ export interface BrowserPageState {
   title: string;
   updatedAt: number;
   viewport: { width: number; height: number };
+  /** agent = AI 拥有操作权；user = 用户拥有操作权。 */
+  controlMode: "agent" | "user";
+  controlChangedAt: number;
   error?: string;
 }
 

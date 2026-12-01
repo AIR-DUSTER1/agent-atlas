@@ -25,6 +25,9 @@ function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnap
     meta: "更新于 10:00:00 · 会话隔离",
     screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=1",
     interactive: true,
+    controlMode: "user",
+    controlChangedAt: 1,
+    controlSwitchVisible: true,
     emptyVisible: false,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -198,6 +201,19 @@ describe("Browser Use 画面", () => {
     expect(operate).toHaveBeenCalledWith({ action: "press", key: "Enter" });
     document.getElementById("browser-dock-clear")!.dispatchEvent(new Event("click", { bubbles: true }));
     expect(operate).toHaveBeenCalledWith({ action: "clear" });
+  });
+
+  it("agent 控制时手动操作禁用；切换开关发出控制权命令", async () => {
+    const setControl = vi.fn().mockResolvedValue(true);
+    window.__agentatlasBrowserDockCommands = { setControl };
+    window.__agentatlasBrowserDock = snapshot({ controlMode: "agent" });
+    await mountAndSettle();
+    expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
+    const control = document.getElementById("browser-dock-control-switch") as HTMLElement;
+    expect(control).toBeTruthy();
+    control.click();
+    await flushPromises();
+    expect(setControl).toHaveBeenCalledWith("user");
   });
 
   it("快照未声明 interactive 时手动操作栏禁用", async () => {

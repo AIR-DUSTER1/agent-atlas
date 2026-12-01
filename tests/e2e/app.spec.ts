@@ -128,6 +128,7 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
     return list[0]?.id ?? "";
   });
   expect(sessionId).toBeTruthy();
+  let controlMode: "agent" | "user" = "agent";
   await page.route("**/api/browser/sessions/**", async (route) => {
     const url = route.request().url();
     if (url.includes("/screenshot")) {
@@ -150,7 +151,19 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
           title: "Browser Use Test",
           updatedAt: Date.now(),
           viewport: { width: 1280, height: 800 },
+          controlMode,
+          controlChangedAt: Date.now(),
         }),
+      });
+      return;
+    }
+    if (url.includes("/control")) {
+      const body = route.request().postDataJSON() as { mode?: "agent" | "user" };
+      controlMode = body.mode === "user" ? "user" : "agent";
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, state: { controlMode } }),
       });
       return;
     }
@@ -164,6 +177,10 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
   await expect(page.locator("#browser-dock-title")).toHaveText("Browser Use Test");
   await expect(page.locator("#browser-dock-url")).toHaveText("https://example.com/");
   await expect(page.locator("#browser-dock-state")).toHaveText("实时连接");
+  await expect(page.locator("#browser-dock-control-switch")).toBeVisible();
+  await expect(page.locator("#browser-dock-type")).toBeDisabled();
+  await page.locator("#browser-dock-control-switch").click();
+  await expect(page.locator("#browser-dock-type")).toBeEnabled();
 
   // 后台会话不能抢占当前画面；切回原会话后必须恢复对应浏览器。
   await createChat(page);

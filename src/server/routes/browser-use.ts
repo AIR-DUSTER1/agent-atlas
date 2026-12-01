@@ -6,8 +6,9 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  closeBrowserSession, ensureBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
-  openBrowser, userActOnBrowser, type BrowserUserAction,
+  assertUserBrowserControl, closeBrowserSession, ensureBrowserSession, getBrowserPageState, getBrowserScreenshot,
+  getBrowserUsePublicStatus, openBrowser, setBrowserControl, userActOnBrowser,
+  type BrowserControlMode, type BrowserUserAction,
 } from "../browser-use.js";
 import { parsedJsonOf, BodyTooLargeError, respondBadRequest } from "../middleware/http-body.js";
 import { z } from "zod";
@@ -31,6 +32,11 @@ export const browserOperateBodySchema = z.object({
 }).passthrough();
 // 手动打开浏览器与导航同一形状（url 只在新建会话时需要），单独导出别名。
 export const browserEnsureBodySchema = browserNavigateBodySchema;
+
+/** 地址栏右侧控制权开关：agent = AI 操作；user = 用户操作。 */
+export const browserControlBodySchema = z.object({
+  mode: z.enum(["agent", "user"], { error: "mode 必须是 agent 或 user" }),
+});
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
@@ -96,7 +102,8 @@ export async function handleBrowserNavigate(
     const body = parsedJsonOf<{ url?: unknown }>(req)!;
     const url = typeof body.url === "string" ? body.url.trim() : "";
     if (!url) throw new Error("请输入要访问的网址");
-    const result = await openBrowser(rawSessionId, url, false);
+    assertUserBrowserControl(rawSessionId);
+    const result = await openBrowser(rawSessionId, url, false, "user");
     sendJson(res, 200, { ok: true, url: result.state.url, title: result.state.title });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
@@ -118,6 +125,26 @@ export async function handleBrowserEnsure(
     const url = typeof body.url === "string" ? body.url.trim() : "";
     const result = await ensureBrowserSession(rawSessionId, url);
     sendJson(res, 200, { ok: true, created: result.created, state: result.state });
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * POST /api/browser/sessions/:id/control —— 显式切换 AI / 用户控制权。
+ * 切换是全量状态，不是短暂提示：AI 工具在 user 模式下最多等待 3 次后跳过。
+ */
+export async function handleBrowserControl(
+  res: ServerResponse,
+  req: IncomingMessage,
+  rawSessionId: string,
+): Promise<void> {
+  try {
+    const body = parsedJsonOf<{ mode?: unknown }>(req)!;
+    const mode = body.mode as BrowserControlMode;
+    const state = setBrowserControl(rawSessionId, mode);
+    sendJson(res, 200, { ok: true, state });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });

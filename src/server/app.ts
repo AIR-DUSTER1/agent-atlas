@@ -109,9 +109,9 @@ import { beikeKeyBodySchema, beikeOpBodySchema } from "./routes/estate.js";
 import { handleGetJob, handleJobBrowserNavigate, handleJobBrowserOperate, handleJobBrowserScreenshot, handleJobBrowserView, handleJobDiagnose, handleJobDoctor, handleJobLogin, handleSaveJob } from "./routes/job.js";
 import { jobConfigBodySchema, jobNavigateBodySchema, jobOperateBodySchema, jobPlatformBodySchema } from "./routes/job.js";
 import {
-  handleBrowserClose, handleBrowserEnsure, handleBrowserNavigate, handleBrowserOperate, handleBrowserScreenshot, handleBrowserState, handleBrowserStatus,
+  handleBrowserClose, handleBrowserControl, handleBrowserEnsure, handleBrowserNavigate, handleBrowserOperate, handleBrowserScreenshot, handleBrowserState, handleBrowserStatus,
 } from "./routes/browser-use.js";
-import { browserCloseBodySchema, browserEnsureBodySchema, browserNavigateBodySchema, browserOperateBodySchema } from "./routes/browser-use.js";
+import { browserCloseBodySchema, browserControlBodySchema, browserEnsureBodySchema, browserNavigateBodySchema, browserOperateBodySchema } from "./routes/browser-use.js";
 import { chatBodySchema, handleChat, handleResume, resumeBodySchema } from "./routes/chat.js";
 import { handleStaticMap } from "./map-static.js";
 import {
@@ -687,6 +687,7 @@ export function createApp(): Hono<AppEnv> {
   app.post("/api/browser/sessions/:id", jsonBody(browserCloseBodySchema), guarded(async (c, sessionId) => { await handleBrowserClose(c.env.outgoing, c.env.incoming, sessionId); }));
   app.post("/api/browser/sessions/:id/navigate", jsonBody(browserNavigateBodySchema), guarded(async (c, sessionId) => { await handleBrowserNavigate(c.env.outgoing, c.env.incoming, sessionId); }));
   app.post("/api/browser/sessions/:id/ensure", jsonBody(browserEnsureBodySchema), guarded(async (c, sessionId) => { await handleBrowserEnsure(c.env.outgoing, c.env.incoming, sessionId); }));
+  app.post("/api/browser/sessions/:id/control", jsonBody(browserControlBodySchema), guarded(async (c, sessionId) => { await handleBrowserControl(c.env.outgoing, c.env.incoming, sessionId); }));
   app.post("/api/browser/sessions/:id/operate", jsonBody(browserOperateBodySchema), guarded(async (c, sessionId) => { await handleBrowserOperate(c.env.outgoing, c.env.incoming, sessionId); }));
   app.post("/api/job/browser/navigate", jsonBody(jobNavigateBodySchema), withBody(async (c) => { await handleJobBrowserNavigate(c.env.outgoing, c.env.incoming); }));
   app.post("/api/job/browser/operate", jsonBody(jobOperateBodySchema), withBody(async (c) => { await handleJobBrowserOperate(c.env.outgoing, c.env.incoming); }));

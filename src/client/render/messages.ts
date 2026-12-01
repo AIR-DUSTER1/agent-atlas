@@ -24,6 +24,7 @@ import { mountPart, mountTyping } from "./parts.js";
 import { markNewMessage, resetNewMessageCount } from "../ui/scroll-to-bottom.js";
 import { isClarifyNodeName, normalizeApprovalOrder } from "../modules/chat-flow.js";
 import { messageBlockKey, useMessagesStore } from "../stores/messages.js";
+import { ensureBrowserControlSkipPart } from "../modules/browser-control-guidance.js";
 import type { AssistantBlock, ChatBlock } from "../modules/types.js";
 
 /* ---------------------------------------------------------------------------
@@ -78,6 +79,8 @@ function hydrateAssistant(
       block.parts.splice(index, 1);
     }
   }
+  // 历史回放时没有流结束事件：从工具结果补回控制权跳过摘要。
+  ensureBrowserControlSkipPart(block.parts);
   // 重建前先撤销旧 part 引用，避免增量更新继续写入已脱离 DOM 的节点。
   for (const part of block.parts) partEls.delete(part);
   body.replaceChildren();

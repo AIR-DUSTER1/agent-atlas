@@ -49,5 +49,5 @@ export function platformCapabilityPrompt(): string {
   if (isPluginEnabled("browser")) enabled.push("Browser Use（浏览器观察与操作）");
   if (isPluginEnabled("computer")) enabled.push("Computer Use（Windows 桌面观察与操作）");
   if (!enabled.length) return "";
-  return `- 平台插件已启用：${enabled.join("、")}。仅在用户明确要求浏览器或桌面操作时使用；先观察再动作，动作仍受会话权限与高风险审批约束。当请求本身就是平台操作时，不要套用当前 Agent 的领域澄清门槛；平台结果也不得冒充领域数据源。`;
+  return `- 平台插件已启用：${enabled.join("、")}。仅在用户明确要求浏览器或桌面操作时使用；先观察再动作，动作仍受会话权限与高风险审批约束。当请求本身就是平台操作时，不要套用当前 Agent 的领域澄清门槛；平台结果也不得冒充领域数据源。浏览器 state.controlMode=user 时先做不依赖浏览器的步骤，不要和用户抢焦点；browserSkipped 时最终结论必须写明已完成结果、跳过原因和恢复方式。`;
 }

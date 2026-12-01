@@ -164,7 +164,8 @@ test("地址栏可手动导航：点击编辑 + 双源端点 + 服务端 SSRF �
 
   const browserUseRoute = await readFile(new URL("../../src/server/routes/browser-use.ts", import.meta.url), "utf8");
   assert.match(browserUseRoute, /handleBrowserNavigate/);
-  assert.match(browserUseRoute, /await openBrowser\(rawSessionId, url, false\)/, "复用 browser_open 同路径：会话不存在则创建，URL 过防线并计审计");
+  assert.match(browserUseRoute, /assertUserBrowserControl\(rawSessionId\)/, "手动导航必须先取得用户控制权");
+  assert.match(browserUseRoute, /await openBrowser\(rawSessionId, url, false, "user"\)/, "复用 browser_open 同路径，并明确以用户身份导航");
 });
 test("消息流有回到底部按钮与未读累计", async () => {
   const source = await readClientSource();

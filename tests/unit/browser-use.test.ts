@@ -10,8 +10,11 @@ import { afterEach, beforeEach, test } from "node:test";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph";
 import { browserOpenTool, browserTools } from "../../src/tools-browser.js";
-import { normalizeBrowserSessionId, userActOnBrowser, ensureBrowserSession } from "../../src/server/browser-use.js";
-import { browserOperateBodySchema } from "../../src/server/routes/browser-use.js";
+import {
+  normalizeBrowserSessionId, userActOnBrowser, ensureBrowserSession, setBrowserControl,
+  waitForAgentBrowserControl,
+} from "../../src/server/browser-use.js";
+import { browserControlBodySchema, browserOperateBodySchema } from "../../src/server/routes/browser-use.js";
 import { assertBrowserKey } from "../../src/server/browser-input.js";
 import { operateJobLivePage } from "../../src/server/job-browser.js";
 import { browserDisplayName, browserLaunchArgs, findBrowserExecutable, resetBrowserRuntimeForTests } from "../../src/server/browser-runtime.js";
@@ -21,6 +24,7 @@ import { resetPluginStateForTests, setPluginEnabledState } from "../../src/plugi
 import { buildDelegationCatalog } from "../../src/delegation-catalog.js";
 import { createWorkflowGraph, type WorkflowChatModel } from "../../src/agent/workflow.js";
 import { readClientIndexHtml } from "../helpers/client-html.js";
+import { browserControlSkipFromTool, browserControlSkipNotice } from "../../src/client/modules/browser-control-guidance.js";
 
 beforeEach(() => {
   resetPluginStateForTests();
@@ -207,6 +211,34 @@ test("用户手动操作 schema：只收已知动作，坐标/文本类型严格
   assert.equal(browserOperateBodySchema.safeParse({ action: "click", x: "10", y: 20 }).success, false);
 });
 
+test("浏览器控制权 schema：只允许 agent/user，等待器对不存在的会话直接放行", async () => {
+  assert.equal(browserControlBodySchema.safeParse({ mode: "agent" }).success, true);
+  assert.equal(browserControlBodySchema.safeParse({ mode: "user" }).success, true);
+  assert.equal(browserControlBodySchema.safeParse({ mode: "manual" }).success, false);
+  assert.throws(() => setBrowserControl("missing-session", "user"), /尚未打开/);
+  const readiness = await waitForAgentBrowserControl("missing-session");
+  assert.deepEqual(readiness, { allowed: true, waited: 0, maxWaits: 3 });
+});
+
+test("控制权跳过：工具结果可转成含原因和当前结果的用户摘要", () => {
+  const raw = JSON.stringify({
+    ok: false,
+    action: "snapshot",
+    browserSkipped: true,
+    skipReason: "用户正在操作浏览器，AI 已等待 3 次仍未获得控制权",
+    browserControl: { mode: "user", waited: 3, maxWaits: 3 },
+    currentPage: { title: "登录页", url: "https://example.com/login" },
+  });
+  const skip = browserControlSkipFromTool("browser_snapshot", raw);
+  assert.ok(skip);
+  assert.equal(skip.waited, 3);
+  const notice = browserControlSkipNotice(skip, []);
+  assert.match(notice, /浏览器任务已跳过/);
+  assert.match(notice, /等待 3 次/);
+  assert.match(notice, /当前结果/);
+  assert.match(notice, /切换为「AI 操作」/);
+});
+
 test("用户手动操作未打开会话时给中文提示，不启动浏览器", async () => {
   await assert.rejects(
     () => userActOnBrowser("missing-session", { action: "clear" }),
@@ -237,7 +269,11 @@ test("右侧画面支持用户手动操作：点击/输入/按键/滚动接线",
   assert.match(view, /operate: operateDock/);
   assert.match(view, /\/operate/);
   assert.match(app, /jsonBody\(browserOperateBodySchema\)/);
-  assert.match(css, /browser-dock-inputbar/);
+  assert.match(app, /jsonBody\(browserControlBodySchema\)/);
+  assert.match(dockVue, /browser-dock-control-switch/);
+  assert.match(view, /setControl: setDockControl/);
+  assert.match(view, /controlMode/);
+  assert.match(css, /browser-dock-control/);
 });
 
 test("按键白名单：支持修饰键组合与常用键，拒绝未知键名", () => {

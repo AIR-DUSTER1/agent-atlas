@@ -37,6 +37,12 @@ const TEXT_LIMIT = 6_000;
 const ELEMENT_LIMIT = 80;
 const ELEMENT_VALUE_LIMIT = 160;
 const VIEWPORT = { width: 1280, height: 800 } as const;
+/** AI 与人工控制权切换：开关显示的是控制权，不是“页面是否可操作”。 */
+export type BrowserControlMode = "agent" | "user";
+/** 用户未把控制权交给 AI 时，AI 单次工具调用最多等待三次。 */
+export const BROWSER_CONTROL_MAX_WAITS = 3;
+/** 控制权等待间隔；等待期间不截图、不修改页面焦点。 */
+export const BROWSER_CONTROL_WAIT_MS = 1_500;
 
 export interface BrowserUsePublicStatus {
   available: boolean;
@@ -56,6 +62,9 @@ export interface BrowserPageState {
   title: string;
   updatedAt: number;
   viewport: { width: number; height: number };
+  /** agent = AI 拥有操作权；user = 用户拥有操作权，AI 必须等待。 */
+  controlMode: BrowserControlMode;
+  controlChangedAt: number;
   error?: string;
 }
 
@@ -94,6 +103,8 @@ interface BrowserSession {
   state: BrowserPageState;
   lastAccessAt: number;
   queue: Promise<unknown>;
+  controlMode: BrowserControlMode;
+  controlChangedAt: number;
 }
 
 let sharedBrowser: Browser | null = null;
@@ -236,12 +247,18 @@ function enqueue<T>(session: BrowserSession, action: () => Promise<T>): Promise<
   session.lastAccessAt = Date.now();
   const run = session.queue.then(async () => {
     session.lastAccessAt = Date.now();
+    session.state.controlMode = session.controlMode;
+    session.state.controlChangedAt = session.controlChangedAt;
     session.state.busy = true;
     session.state.error = undefined;
     try {
       return await action();
     } catch (err) {
-      session.state.error = err instanceof Error ? err.message : String(err);
+      // 用户接管不是页面故障：控制权错误交给工具层转成 browserSkipped，
+      // 不能让下一次轮询把整个画面标成“页面异常”。
+      if (!(err instanceof BrowserControlUnavailableError)) {
+        session.state.error = err instanceof Error ? err.message : String(err);
+      }
       throw err;
     } finally {
       session.state.busy = false;
@@ -339,6 +356,7 @@ export async function openBrowser(
   rawSessionId: unknown,
   rawUrl: string,
   allowLocalhost = false,
+  actor: "agent" | "user" = "agent",
 ): Promise<BrowserToolResult> {
   const sessionId = normalizeBrowserSessionId(rawSessionId);
   const url = assertAllowedHttpUrl(rawUrl, allowLocalhost);
@@ -371,6 +389,8 @@ export async function openBrowser(
       screenshot: null,
       lastAccessAt: Date.now(),
       queue: Promise.resolve(),
+      controlMode: "agent",
+      controlChangedAt: Date.now(),
       state: {
         sessionId,
         active: true,
@@ -379,6 +399,8 @@ export async function openBrowser(
         title: "",
         updatedAt: Date.now(),
         viewport: { ...VIEWPORT },
+        controlMode: "agent",
+        controlChangedAt: Date.now(),
       },
     };
     sessions.set(sessionId, session);
@@ -393,6 +415,7 @@ export async function openBrowser(
   }
   session.allowLocalhost ||= allowLocalhost;
   return enqueue(session, async () => {
+    if (actor === "agent") assertAgentControl(session!);
     await latestPage(session!).goto(url.href, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
     await new Promise((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
     const result = await captureAndSnapshot(session!);
@@ -410,7 +433,10 @@ function requireSession(rawSessionId: unknown): BrowserSession {
 
 export async function snapshotBrowser(rawSessionId: unknown): Promise<BrowserToolResult> {
   const session = requireSession(rawSessionId);
-  return enqueue(session, () => captureAndSnapshot(session));
+  return enqueue(session, () => {
+    assertAgentControl(session);
+    return captureAndSnapshot(session);
+  });
 }
 
 /**
@@ -423,11 +449,13 @@ export async function ensureBrowserSession(
   rawUrl: string,
 ): Promise<BrowserToolResult & { created: boolean }> {
   const sessionId = normalizeBrowserSessionId(rawSessionId);
-  if (sessions.has(sessionId)) {
-    const result = await snapshotBrowser(sessionId);
+  const existing = sessions.get(sessionId);
+  if (existing) {
+    // 手动打开侧栏只刷新画面，不改变页面，也不受 AI 控制权等待影响。
+    const result = await enqueue(existing, () => captureAndSnapshot(existing));
     return { ...result, created: false };
   }
-  const result = await openBrowser(sessionId, rawUrl, false);
+  const result = await openBrowser(sessionId, rawUrl, false, "user");
   return { ...result, created: true };
 }
 
@@ -437,6 +465,7 @@ export async function navigateBrowser(
 ): Promise<BrowserToolResult> {
   const session = requireSession(rawSessionId);
   return enqueue(session, async () => {
+    assertAgentControl(session);
     const page = latestPage(session);
     if (action === "back") {
       if (!await page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS })) {
@@ -471,6 +500,7 @@ export async function actOnBrowser(
     throw new Error("操作参数缺失：click/type/select 需要 { ref }，press 需要 { key }，请先 browser_snapshot 获取元素引用");
   }
   return enqueue(session, async () => {
+    assertAgentControl(session);
     const page = latestPage(session);
     if (action === "press") {
       await page.keyboard.press(assertBrowserKey(input.key));
@@ -501,6 +531,7 @@ export async function scrollBrowser(
   const session = requireSession(rawSessionId);
   const delta = Math.max(100, Math.min(2_000, Math.round(amount))) * (direction === "up" ? -1 : 1);
   return enqueue(session, async () => {
+    assertAgentControl(session);
     await latestPage(session).mouse.wheel(0, delta);
     await new Promise((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
     return captureAndSnapshot(session);
@@ -517,7 +548,10 @@ export async function userActOnBrowser(
   input: BrowserUserAction,
 ): Promise<BrowserToolResult> {
   const session = requireSession(rawSessionId);
+  assertUserBrowserControl(rawSessionId);
   return enqueue(session, async () => {
+    // 排队期间用户可能已把控制权交回 AI，执行前必须再看一次。
+    assertUserBrowserControl(rawSessionId);
     await applyBrowserUserAction(latestPage(session), input, VIEWPORT);
     await new Promise((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
     writeAudit("browser.userAction", { sessionId: session.id, action: input.action });
@@ -529,6 +563,102 @@ export function getBrowserPageState(rawSessionId: unknown): BrowserPageState | n
   const sessionId = normalizeBrowserSessionId(rawSessionId);
   const session = sessions.get(sessionId);
   return session ? { ...session.state } : null;
+}
+
+/** 人工操作必须先取得用户控制权；否则 UI 开关与真实执行会脱节。 */
+export function assertUserBrowserControl(rawSessionId: unknown): void {
+  const session = requireSession(rawSessionId);
+  if (session.controlMode !== "user") {
+    throw new Error("浏览器当前由 AI 控制，请先将右上角「浏览器控制」切换为「用户操作」");
+  }
+}
+
+/**
+ * 用户显式切换控制权。该动作不等页面队列：如果 AI 动作正在执行，允许其完成
+ * 当前动作，但后续浏览器工具会立即看到 user 模式并停止抢焦点。
+ */
+export function setBrowserControl(rawSessionId: unknown, mode: BrowserControlMode): BrowserPageState {
+  const session = requireSession(rawSessionId);
+  if (mode !== "agent" && mode !== "user") {
+    throw new Error("浏览器控制权只能是 agent 或 user");
+  }
+  if (session.controlMode !== mode) {
+    session.controlMode = mode;
+    session.controlChangedAt = Date.now();
+    session.state.controlMode = mode;
+    session.state.controlChangedAt = session.controlChangedAt;
+    session.lastAccessAt = session.controlChangedAt;
+    writeAudit("browser.controlChanged", { sessionId: session.id, mode });
+  }
+  return { ...session.state };
+}
+
+export interface BrowserAgentControlWaitResult {
+  allowed: boolean;
+  waited: number;
+  maxWaits: number;
+  reason?: "user_control" | "aborted";
+  state?: BrowserPageState;
+}
+
+/** 页面队列真正执行时才发现用户已接管：不能继续抢焦点，交给工具层转跳过。 */
+export class BrowserControlUnavailableError extends Error {
+  constructor(readonly state: BrowserPageState) {
+    super("用户已接管浏览器，AI 未执行本次操作");
+    this.name = "BrowserControlUnavailableError";
+  }
+}
+
+function assertAgentControl(session: BrowserSession): void {
+  if (session.controlMode === "user") {
+    throw new BrowserControlUnavailableError({ ...session.state, controlMode: "user" });
+  }
+}
+
+function waitForControl(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done(): void {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * AI 浏览器工具的统一控制权等待器：
+ *  - 没有会话（首次 browser_open）直接放行；
+ *  - 控制权在 agent 时直接放行；
+ *  - 控制权在 user 时最多等待三次，期间不操作页面；
+ *  - 等待结束后仍为 user 则返回 allowed=false，由工具转成可读跳过结果。
+ */
+export async function waitForAgentBrowserControl(
+  rawSessionId: unknown,
+  signal?: AbortSignal,
+): Promise<BrowserAgentControlWaitResult> {
+  let waited = 0;
+  let state = getBrowserPageState(rawSessionId);
+  while (state?.controlMode === "user" && waited < BROWSER_CONTROL_MAX_WAITS) {
+    if (signal?.aborted) {
+      return { allowed: false, waited, maxWaits: BROWSER_CONTROL_MAX_WAITS, reason: "aborted", state };
+    }
+    waited += 1;
+    await waitForControl(BROWSER_CONTROL_WAIT_MS, signal);
+    state = getBrowserPageState(rawSessionId);
+  }
+  if (state?.controlMode === "user") {
+    return {
+      allowed: false,
+      waited: BROWSER_CONTROL_MAX_WAITS,
+      maxWaits: BROWSER_CONTROL_MAX_WAITS,
+      reason: signal?.aborted ? "aborted" : "user_control",
+      state,
+    };
+  }
+  return { allowed: true, waited, maxWaits: BROWSER_CONTROL_MAX_WAITS, ...(state ? { state } : {}) };
 }
 
 export function getBrowserScreenshot(rawSessionId: unknown): Buffer | null {

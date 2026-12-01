@@ -37,6 +37,9 @@ function answerExplainsBlocker(answer: string, blocker: ToolUserActionBlocker): 
       return /繁忙|限流|冷却|等待|稍后|秒/.test(answer);
     case "config":
       return /设置|目录|权限|不可写|配置|安装|升级/.test(answer);
+    case "human-control":
+      // 控制权在用户手中时，回答必须说明跳过原因、已完成结果和恢复方式。
+      return /跳过|用户操作|AI 操作|控制权|继续|已完成|当前结果/.test(answer);
   }
 }
 

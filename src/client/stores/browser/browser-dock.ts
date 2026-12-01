@@ -15,6 +15,8 @@ import { defineStore } from "pinia";
 import "../pinia.js";
 
 /** 右侧浏览器画面的完整展示状态。 */
+export type BrowserControlMode = "agent" | "user";
+
 export interface BrowserDockSnapshot {
   /** 发起 Browser Use / 求职采集的聊天会话 id；组件据此拒绝跨会话显示。 */
   ownerSessionId: string;
@@ -32,6 +34,11 @@ export interface BrowserDockSnapshot {
   screenshotSrc: string;
   /** 是否允许用户手动操作（Browser Use 会话与求职登录/采集画面都支持）。 */
   interactive?: boolean;
+  /** 浏览器控制权：AI 操作 / 用户操作。 */
+  controlMode?: BrowserControlMode;
+  controlChangedAt?: number;
+  /** 只有 Browser Use 显示控制权开关；求职采集画面保持独立。 */
+  controlSwitchVisible?: boolean;
   /** 空态是否显示「打开浏览器」按钮（右上角侧边栏的未打开状态）。 */
   emptyAction?: boolean;
   emptyVisible: boolean;
@@ -50,6 +57,8 @@ export type BrowserDockUserInput =
 /** 组件侧的命令入口（由 legacy 轮询器注册，Vue 只负责触发）。 */
 export interface BrowserDockCommands {
   close?: () => void;
+  /** 切换 AI / 用户控制权；job 源不提供此命令。 */
+  setControl?: (mode: BrowserControlMode) => Promise<boolean>;
   /** 地址栏手动导航：job 源走采集画面端点，Browser Use 会话走会话导航端点。 */
   navigate?: (url: string) => void;
   /** 用户手动操作浏览器；返回 false 表示当前画面不可操作（job 源 / 会话已关闭）。 */

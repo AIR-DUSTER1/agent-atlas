@@ -82,7 +82,27 @@ input.browser-dock-url-input {
   -webkit-user-select: text; user-select: text;
 }
 input.browser-dock-url-input:focus { outline: none; border-color: var(--accent); }
-.browser-dock-owner { flex: none; color: var(--accent); font-size: 10.5px; }
+.browser-dock-control {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-soft);
+}
+.browser-dock-control-label {
+  min-width: 42px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  text-align: right;
+}
+.browser-dock-control-switch.ant-switch {
+  flex: none;
+}
+@media (max-width: 720px) {
+  .browser-dock-control-label { display: none; }
+}
+
 
 /* 手动操作栏：点击画面输入框后，在这里打字；回车只投递文本，不提交页面表单。 */
 .browser-dock-inputbar {
