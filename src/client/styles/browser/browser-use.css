@@ -52,6 +52,8 @@
 .browser-dock-state {
   flex: none; padding: 3px 8px; border-radius: 999px;
   color: var(--text-3); background: var(--tag-bg); font-size: 10.5px;
+  /* 固定最小宽度：文案在「AI 控制 / 用户操作 / AI 操作中」间切换时不推动标题区 */
+  min-width: 64px; text-align: center; white-space: nowrap;
 }
 .browser-dock-state.live { color: var(--green); background: rgba(63,185,111,.12); }
 .browser-dock-state.busy { color: var(--amber); background: rgba(226,161,60,.13); }
@@ -175,6 +177,7 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
   justify-content: space-between; gap: 10px; border-top: 1px solid var(--border-soft);
   color: var(--text-3); background: var(--bg-side); font-size: 10.5px;
 }
+#browser-dock-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .browser-use-card-note {
   width: 100%; cursor: pointer; text-align: left; font: inherit;
   margin-top: 6px; padding: 7px 9px; border: 1px solid rgba(91,140,255,.25);

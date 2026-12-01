@@ -24,7 +24,14 @@ import { useLiveBrowserKeyboard } from "../../modules/live-browser-keyboard.js";
 import { safeBrowserCursor } from "../../modules/remote-cursor.js";
 
 const store = useBrowserDockStore();
+/**
+ * 画面就绪态只在「首帧加载成功」与「加载失败」之间切换；
+ * 换 src 时不再先清掉 ready，否则旧图会先消失、留下一帧空白（真实闪烁根因）。
+ */
 const screenReady = ref(false);
+/** 预加载完成后才把主 img 的 src 换过去，旧画面在新图就绪前一直可见。 */
+const displayedScreenshotSrc = ref("");
+let preloadToken = 0;
 const controlBusy = ref(false);
 const screenElement = ref<HTMLImageElement | null>(null);
 const imeInput = ref<HTMLTextAreaElement | null>(null);
@@ -46,9 +53,35 @@ const url = computed(() => snapshot.value?.url ?? "about:blank");
 const stateText = computed(() => snapshot.value?.stateText ?? "未连接");
 const meta = computed(() => snapshot.value?.meta ?? "会话隔离 · 空闲 10 分钟自动关闭");
 
-/** 画面地址变化即重置 ready（不等 load 事件回来）。 */
 const screenshotSrc = computed(() => snapshot.value?.screenshotSrc ?? "");
-watch(screenshotSrc, () => { screenReady.value = false; });
+
+/**
+ * 截图地址变化时先在离屏 Image 里拉新图，加载成功后再替换主 img。
+ * 这样主 img 永远只在「旧图」与「新图」之间原子切换，不会经过空白中间态。
+ */
+watch(screenshotSrc, async (next) => {
+  const token = ++preloadToken;
+  if (!next) {
+    displayedScreenshotSrc.value = "";
+    screenReady.value = false;
+    return;
+  }
+  const image = new Image();
+  const loaded = await new Promise<boolean>((resolve) => {
+    image.onload = () => resolve(true);
+    image.onerror = () => resolve(false);
+    image.src = next;
+  });
+  // 期间又来了更新的截图：旧结果直接丢弃，避免回滚到过期画面。
+  if (token !== preloadToken) return;
+  if (!loaded) {
+    // 新图拉取失败时保留旧画面，不清空；网络恢复后下一次轮询会重试。
+    if (!displayedScreenshotSrc.value) screenReady.value = false;
+    return;
+  }
+  displayedScreenshotSrc.value = next;
+  screenReady.value = true;
+});
 
 function onLoad(): void {
   screenReady.value = true;
@@ -294,7 +327,7 @@ onUnmounted(() => {
         id="browser-dock-screen"
         ref="screenElement"
         :class="{ ready: screenReady, dragging: pointer.dragging.value }"
-        :src="screenshotSrc || undefined"
+        :src="displayedScreenshotSrc || undefined"
         alt="Browser Use 当前页面画面"
         role="application"
         tabindex="0"

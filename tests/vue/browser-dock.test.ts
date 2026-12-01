@@ -13,6 +13,29 @@ import { state } from "../../src/client/core/state.js";
 
 let pinia: Pinia;
 
+/**
+ * 可控 Image 替身：组件用离屏 Image 预加载新截图，测试需要决定「何时加载完成」，
+ * 才能断言换图期间旧画面不消失。
+ */
+const pendingImages: Array<{ src: string; onload: (() => void) | null; onerror: (() => void) | null }> = [];
+
+function installImageStub(): void {
+  pendingImages.length = 0;
+  vi.stubGlobal("Image", class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() { pendingImages.push(this); }
+    src = "";
+  });
+}
+
+function flushLastImage(success = true): void {
+  const image = pendingImages[pendingImages.length - 1];
+  if (!image) throw new Error("没有待处理的预加载图片");
+  if (success) image.onload?.();
+  else image.onerror?.();
+}
+
 function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnapshot {
   return {
     ownerSessionId: "chat-1",
@@ -53,6 +76,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function mountPanel(): void {
@@ -94,6 +118,7 @@ describe("Browser Use 画面", () => {
   });
 
   it("快照推送后即时更新文案与截图地址", async () => {
+    installImageStub();
     mountPanel();
     window.__agentatlasBrowserDock = snapshot({ title: "新页面", url: "https://example.com/next", stateTone: "busy", stateText: "AI 操作中" });
     for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
@@ -102,7 +127,68 @@ describe("Browser Use 画面", () => {
     expect(document.getElementById("browser-dock-url")?.textContent).toBe("https://example.com/next");
     expect(document.getElementById("browser-dock-state")?.textContent).toBe("AI 操作中");
     expect(document.getElementById("browser-dock-state")?.className).toContain("busy");
+    expect(pendingImages.at(-1)?.src).toContain("/screenshot?v=1");
+    flushLastImage();
+    await flushPromises();
     expect(document.getElementById("browser-dock-screen")?.getAttribute("src")).toContain("/screenshot?v=1");
+  });
+
+  it("换截图时旧画面保持可见，新图预加载完成后才原子切换", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
+
+    window.__agentatlasBrowserDock = snapshot({ screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=2" });
+    for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
+    await flushPromises();
+    // 预加载尚未完成：旧图必须仍然可见，ready 不得被清掉
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
+    expect(pendingImages.at(-1)?.src).toContain("/screenshot?v=2");
+
+    flushLastImage();
+    await flushPromises();
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=2");
+  });
+
+  it("新截图拉取失败时保留旧画面，不清空也不隐藏", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    expect(screen.classList.contains("ready")).toBe(true);
+
+    window.__agentatlasBrowserDock = snapshot({ screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=broken" });
+    for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
+    await flushPromises();
+    flushLastImage(false);
+    await flushPromises();
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
+  });
+
+  it("截图地址被清空时收起画面并撤销 ready", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    expect(screen.classList.contains("ready")).toBe(true);
+
+    window.__agentatlasBrowserDock = snapshot({ screenshotSrc: "" });
+    for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
+    await flushPromises();
+    expect(screen.classList.contains("ready")).toBe(false);
+    expect(screen.getAttribute("src")).toBeNull();
   });
 
   it("visible=false 时收起并带 hidden 类", async () => {

@@ -165,15 +165,19 @@ function applyPageState(page: BrowserPageState): void {
     visible: true,
     title: page.title || page.url || "未命名页面",
     url: page.url || "about:blank",
-    meta: focusHint
-      ? `${focusHint} · 更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`
-      : `更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`,
+    // 底栏只在截图真正换帧时刷新时间戳；纯指针/键盘交互不改动这里，
+    // 否则每次操作都会让底栏文字重排，和画面换帧叠在一起像整块在闪。
+    ...(shotChanged
+      ? { meta: `更新于 ${new Date(screenshotVersion).toLocaleTimeString()} · 会话隔离` }
+      : {}),
     stateText: page.error
       ? "页面异常"
       : page.controlMode === "user"
-        ? page.interactionOwner === "user" ? "你正在操作" : "用户控制"
+        // 租约到期会在 user/idle 间切换，胶囊文案跟着跳会被读成闪烁；固定一种说法。
+        ? "用户操作"
         : page.busy ? "AI 操作中" : "AI 控制",
-    stateTone: page.error ? "" : page.busy || page.controlMode === "user" ? "busy" : "live",
+    // 用户操作期间不再用 busy 色标：每轮交互都让胶囊变色会被读成“在闪”。
+    stateTone: page.error ? "" : page.busy ? "busy" : "live",
     interactive: true,
     controlMode: page.controlMode,
     controlChangedAt: page.controlChangedAt,
