@@ -39,11 +39,14 @@ RUN npm ci --omit=dev --omit=optional --ignore-scripts && rm -rf /tmp/npm-cache
 COPY --from=builder --chown=node:node /app/node_modules/@esbuild/linux-x64 ./node_modules/@esbuild/linux-x64
 
 # 浏览器版本从 playwright-core/browsers.json 读取；升级 Playwright 后若校验和不匹配，
-# 构建会失败并提示更新 CHROME_HEADLESS_SHELL_SHA256，避免静默漂移。
+# 构建会失败并提示更新 CHROME_LINUX_SHA256，避免静默漂移。
 FROM ${NODE_IMAGE} AS browser
-ARG CHROME_HEADLESS_SHELL_BASE_URL=https://cdn.npmmirror.com/binaries/chrome-for-testing
-ARG CHROME_HEADLESS_SHELL_FALLBACK_URL=https://storage.googleapis.com/chrome-for-testing-public
-ARG CHROME_HEADLESS_SHELL_SHA256=c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20
+ARG CHROME_LINUX_BASE_URL=https://cdn.npmmirror.com/binaries/chrome-for-testing
+ARG CHROME_LINUX_FALLBACK_URL=https://storage.googleapis.com/chrome-for-testing-public
+# 完整 Chromium（非 headless-shell）：headless-shell 的 UA 报 HeadlessChrome 且缺
+# 完整渲染栈，智联 EdgeOne 人机验证直接拦（真实事故）；full chromium + new headless
+# 模式 UA 与有头一致，风控通过率实测可行。
+ARG CHROME_LINUX_SHA256=43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79
 # BuildKit 自动注入的目标镜像平台；下载路径 linux64 只对应 linux/amd64。dpkg 校验
 # 保留双保险：防 TARGETPLATFORM 为空的非 BuildKit 环境绕过平台检查。
 ARG TARGETPLATFORM
@@ -59,25 +62,25 @@ RUN set -eu; \
       echo "Chrome Headless Shell 仅支持 linux/amd64，当前目标平台：$TARGETPLATFORM" >&2; exit 1; \
     fi; \
     test "$(dpkg --print-architecture)" = "amd64" || { echo "构建容器架构为 $(dpkg --print-architecture)，无法产出 linux/amd64 的 Chrome Headless Shell" >&2; exit 1; }; \
-    version="$(node -e "const b=require('./browsers.json').browsers.find(v=>v.name==='chromium-headless-shell');process.stdout.write(b.browserVersion)")"; \
-    path="${version}/linux64/chrome-headless-shell-linux64.zip"; \
+    version="$(node -e "const b=require('./browsers.json').browsers.find(v=>v.name==='chromium');process.stdout.write(b.browserVersion)")"; \
+    path="${version}/linux64/chrome-linux64.zip"; \
     download_ok=0; \
-    for base in "$CHROME_HEADLESS_SHELL_BASE_URL" "$CHROME_HEADLESS_SHELL_FALLBACK_URL"; do \
+    for base in "$CHROME_LINUX_BASE_URL" "$CHROME_LINUX_FALLBACK_URL"; do \
       test -n "$base" || continue; \
       for attempt in 1 2 3; do \
-        rm -f chrome-headless-shell.zip; \
-        if curl -fL --connect-timeout 20 --max-time 300 "$base/$path" -o chrome-headless-shell.zip; then download_ok=1; break 2; fi; \
-        sleep 3; \
-      done; \
-    done; \
-    test "$download_ok" = "1"; \
-    test -s chrome-headless-shell.zip; \
-    echo "${CHROME_HEADLESS_SHELL_SHA256}  /tmp/browser/chrome-headless-shell.zip" | sha256sum -c -; \
-    unzip -q chrome-headless-shell.zip -d extracted; \
-    mkdir -p /opt/chrome-headless-shell; \
-    cp -a extracted/chrome-headless-shell-linux64/. /opt/chrome-headless-shell/; \
-    find /opt/chrome-headless-shell/locales -type f ! -name 'en-US.pak' ! -name 'zh-CN.pak' -delete; \
-    test -x /opt/chrome-headless-shell/chrome-headless-shell
+    rm -f chrome-linux64.zip; \
+    if curl -fL --connect-timeout 20 --max-time 600 "$base/$path" -o chrome-linux64.zip; then download_ok=1; break 2; fi; \
+    sleep 3; \
+  done; \
+done; \
+test "$download_ok" = "1"; \
+test -s chrome-linux64.zip; \
+echo "${CHROME_LINUX_SHA256}  /tmp/browser/chrome-linux64.zip" | sha256sum -c -; \
+unzip -q chrome-linux64.zip -d extracted; \
+mkdir -p /opt/chrome-linux64; \
+cp -a extracted/chrome-linux64/. /opt/chrome-linux64/; \
+find /opt/chrome-linux64/locales -type f ! -name 'en-US.pak' ! -name 'zh-CN.pak' -delete; \
+test -x /opt/chrome-linux64/chrome
 
 FROM ${NODE_IMAGE} AS runtime-base
 ARG IMAGE_VERSION=
@@ -138,7 +141,7 @@ CMD ["node", "--import", "tsx", "src/server/index.ts"]
 # 无浏览器瘦镜像：docker build --target minimal -t agentatlas:minimal .
 FROM runtime-base AS minimal
 
-# 默认生产镜像：只安装 Headless Shell 所需库，不引入完整 Chromium、Xvfb、X 字体栈和 Mesa DRI。
+# 默认生产镜像：只安装完整 Chromium 运行库，不引入 Xvfb 与 X 字体栈（中文字体单独装）。
 # apt 刻意不锁包版本：Debian point release 后旧版本包会从镜像源下架，锁死版本反而会在
 # 安全更新后构建失败；可复现性由基础镜像 digest 与浏览器 SHA256 兜底。
 FROM runtime-base AS runtime
@@ -171,20 +174,20 @@ RUN apt-get update \
 # 浏览器目录保持 root:root 只读（二进制 755 可执行）：Playwright 启动时以 --user-data-dir
 # 指向 /tmp 下的临时 profile，运行不写安装目录；node 用户不可篡改浏览器二进制，降低进程
 # 被入侵后替换二进制实现持久化的风险。
-COPY --from=browser /opt/chrome-headless-shell /opt/chrome-headless-shell
-RUN ln -s /opt/chrome-headless-shell/chrome-headless-shell /usr/local/bin/chromium
+COPY --from=browser /opt/chrome-linux64 /opt/chrome-linux64
+RUN ln -s /opt/chrome-linux64/chrome /usr/local/bin/chromium
 # 这些是 Browser Use / 求职采集的无头 Chromium 配置，不包含 Computer Use 二进制；
 # BROWSER_USE_CONTAINER=1 同时作为容器标记，让 Computer Use 始终保持 fail-closed。
-ENV BROWSER_USE_EXECUTABLE_PATH=/opt/chrome-headless-shell/chrome-headless-shell \
+ENV BROWSER_USE_EXECUTABLE_PATH=/opt/chrome-linux64/chrome \
     BROWSER_USE_CONTAINER=1 \
     JOB_BROWSER_HEADLESS=1
 USER node
 # 以 node 用户做真实启动 smoke：root 能跑不代表 node 能跑（动态库、权限位差异必须在
 # 构建期暴露），完整拉起一次 about:blank 验证二进制加载、临时目录写入与渲染链路。
 RUN set -eu; \
-    /opt/chrome-headless-shell/chrome-headless-shell --version; \
+    /opt/chrome-linux64/chrome --version; \
     profile="$(mktemp -d)"; \
-    /opt/chrome-headless-shell/chrome-headless-shell \
-      --headless --no-sandbox --disable-gpu --disable-dev-shm-usage \
+    /opt/chrome-linux64/chrome \
+      --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
       --user-data-dir="$profile" --dump-dom about:blank > /dev/null; \
     rm -rf "$profile"

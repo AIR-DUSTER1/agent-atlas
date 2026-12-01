@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     "-lc", "du -sx / | cut -f1",
   ], { timeout: 60_000 }).stdout);
   const rootfsMiB = rootfsKb / 1024;
-  const maxImageMb = Number(process.env.SMOKE_MAX_IMAGE_MB || "700");
+  const maxImageMb = Number(process.env.SMOKE_MAX_IMAGE_MB || "950");
   if (!Number.isFinite(rootfsMiB) || rootfsMiB <= 0) throw new Error(`无法读取镜像 rootfs 大小：${rootfsKb}`);
   if (!Number.isFinite(maxImageMb) || maxImageMb <= 0) throw new Error(`SMOKE_MAX_IMAGE_MB 非法：${process.env.SMOKE_MAX_IMAGE_MB}`);
   if (rootfsMiB > maxImageMb) {

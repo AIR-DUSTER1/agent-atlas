@@ -171,9 +171,9 @@ test("发布工程：依赖分类与镜像边界不回退", async () => {
   assert.match(dockerfile, /AS runtime-base/);
   assert.match(dockerfile, /AS runtime/);
   assert.match(dockerfile, /AS minimal/);
-  assert.match(dockerfile, /chromium-headless-shell/);
-  assert.match(dockerfile, /CHROME_HEADLESS_SHELL_SHA256=[0-9a-f]{64}/);
-  assert.match(dockerfile, /BROWSER_USE_EXECUTABLE_PATH=\/opt\/chrome-headless-shell\/chrome-headless-shell/);
+  assert.match(dockerfile, /chrome-linux64\.zip/, "内置浏览器必须是完整 Chromium（chrome-for-testing chrome-linux64），非 headless-shell");
+  assert.match(dockerfile, /CHROME_LINUX_SHA256=[0-9a-f]{64}/);
+  assert.match(dockerfile, /BROWSER_USE_EXECUTABLE_PATH=\/opt\/chrome-linux64\/chrome/);
   assert.match(dockerfile, /BROWSER_USE_CONTAINER=1/);
   assert.match(dockerfile, /BEIKE_INSTALL_DIR=\/data\/tools\/beike/);
   assert.match(dockerfile, /BEIKE_USER_HOME=\/data\/beike-home/);
