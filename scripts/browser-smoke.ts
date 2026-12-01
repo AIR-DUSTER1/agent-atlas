@@ -71,6 +71,30 @@ async function main(): Promise<void> {
       throw new Error("A/B BrowserContext 输入状态发生串扰");
     }
     const focus = await readBrowserFocusState(pageA);
+    const inputBox = await pageA.locator("#text").boundingBox();
+    // caret 坐标是前端叠加输入竖线的唯一依据：已输入「浏览器 smoke」后竖线必须落在
+    // 输入框内、位于文字之后；单行 input 的文本由浏览器在内容盒内垂直居中，竖线
+    // 纵向也必须居中（±2px），否则圆角搜索框 / 高输入框上会贴到上边框。
+    // 必须在滚动前校验：输入框滚出视口后 caret 会按契约返回 null。
+    const caret = focus?.caret;
+    const caretCentered = Boolean(
+      caret
+      && inputBox
+      // 单行 input 的真实总高包含 border/padding（content-box 时 ≠ CSS height:40），
+      // 所以用渲染矩形中心做基准，不要硬编码 80+20。
+      && Math.abs((caret.y + caret.height / 2) - (inputBox.y + inputBox.height / 2)) <= 2,
+    );
+    const caretInInput = Boolean(
+      caret
+      && inputBox
+      && caret.x > inputBox.x + 8
+      && caret.x <= inputBox.x + inputBox.width - 2
+      && caret.y >= inputBox.y
+      && caret.y + caret.height <= inputBox.y + inputBox.height
+      && caret.height >= 12
+      && caret.height <= inputBox.height
+      && caretCentered,
+    );
     const selectionBox = await pageA.locator("#selectable").boundingBox();
     if (!selectionBox) throw new Error("拖选验收元素不可见");
     const selectStartX = Math.round(selectionBox.x + 2);
@@ -98,18 +122,6 @@ async function main(): Promise<void> {
     await pageA.waitForTimeout(300);
     const scrollY = await pageA.evaluate(() => window.scrollY || document.documentElement.scrollTop);
     const screenshot = await pageA.screenshot({ type: "png" });
-    // caret 坐标是前端叠加输入竖线的唯一依据：输入框在 (20,80) 300×40，
-    // 已输入「浏览器 smoke」后竖线必须落在框内、位于文字之后，高度约一行。
-    const caret = focus?.caret;
-    const caretInInput = Boolean(
-      caret
-      && caret.x > 20 + 8
-      && caret.x <= 20 + 300 - 2
-      && caret.y >= 80
-      && caret.y < 80 + 40
-      && caret.height >= 12
-      && caret.height <= 40,
-    );
     if (
       title !== "agentatlas-browser-smoke"
       || text !== "浏览器可用"
@@ -124,7 +136,7 @@ async function main(): Promise<void> {
     ) {
       throw new Error(
         "浏览器交互结果异常：" + JSON.stringify({
-          title, text, inputCursor, linkCursor, inputValue, focus, caretInInput, selection, scrollY, png: screenshot.length,
+          title, text, inputCursor, linkCursor, inputValue, focus, inputBox, caretInInput, caretCentered, selection, scrollY, png: screenshot.length,
         }),
       );
     }

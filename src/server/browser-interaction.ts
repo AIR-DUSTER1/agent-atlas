@@ -175,9 +175,13 @@ export async function readBrowserFocusState(page: Page): Promise<BrowserFocusSta
         mirror.style.visibility = "hidden";
         mirror.style.height = "auto";
         if (isTextarea) {
+          // textarea 的换行位置依赖内容盒宽度：镜像必须复刻同一宽度与 padding，
+          // 行数才能和真实控件一致；高度交给 auto 让它自然撑开。
           mirror.style.whiteSpace = "pre-wrap";
           mirror.style.overflowWrap = "break-word";
         } else {
+          // 单行 input：文本在内容盒内垂直居中，镜像只需量出「selectionStart 之前
+          // 的文本宽度」与「行框高度」，纵向位置改由下面按内容盒居中推算。
           mirror.style.whiteSpace = "pre";
           mirror.style.overflow = "hidden";
         }
@@ -194,14 +198,30 @@ export async function readBrowserFocusState(page: Page): Promise<BrowserFocusSta
           let measuredX: number;
           let measuredY: number;
           let measuredHeight: number;
-          if (markerRect.width === 0 && markerRect.height === 0) {
-            measuredX = rect.left + parseFloat(style.paddingLeft || "0") + parseFloat(style.borderLeftWidth || "0");
-            measuredY = rect.top + parseFloat(style.paddingTop || "0") + parseFloat(style.borderTopWidth || "0");
+          // 真实控件的边框 / 内边距（像素），用于把镜像坐标映射回控件内容盒。
+          const borderTop = parseFloat(style.borderTopWidth) || 0;
+          const borderLeft = parseFloat(style.borderLeftWidth) || 0;
+          const paddingTop = parseFloat(style.paddingTop) || 0;
+          const paddingBottom = parseFloat(style.paddingBottom) || 0;
+          const collapsed = markerRect.width === 0 && markerRect.height === 0;
+          if (collapsed) {
+            measuredX = rect.left + borderLeft + (parseFloat(style.paddingLeft) || 0);
             measuredHeight = fallbackHeight;
           } else {
             measuredX = markerRect.left - mirrorRect.left + rect.left - active.scrollLeft;
-            measuredY = markerRect.top - mirrorRect.top + rect.top - active.scrollTop;
             measuredHeight = markerRect.height || fallbackHeight;
+          }
+          if (isTextarea) {
+            measuredY = collapsed
+              ? rect.top + borderTop + paddingTop
+              : markerRect.top - mirrorRect.top + rect.top - active.scrollTop;
+          } else {
+            // 单行 input 的文本由浏览器在内容盒内垂直居中，镜像 div 不会复现这个
+            // 居中（它的高度是 auto），所以纵向必须按内容盒 + 行高推算，否则
+            // 圆角搜索框 / 高输入框上的竖线会贴到上边框。
+            const contentHeight = rect.height - borderTop - paddingTop - paddingBottom - (parseFloat(style.borderBottomWidth) || 0);
+            const lineBoxHeight = Math.min(measuredHeight, contentHeight);
+            measuredY = rect.top + borderTop + paddingTop + Math.max(0, (contentHeight - lineBoxHeight) / 2) - active.scrollTop;
           }
           // 光标落在元素可视区域外（内部滚动到看不见的位置）时不画，避免竖线漂在页面上。
           const pad = 2;
