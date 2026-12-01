@@ -18,11 +18,21 @@ import {
   resetBrowserRuntimeForTests,
 } from "./browser-runtime.js";
 import { log } from "./logging.js";
+import { incCounter, observeHistogram } from "./observability/metrics.js";
 import {
-  applyBrowserUserAction, assertBrowserKey, type BrowserUserAction,
+  applyBrowserUserAction, assertBrowserKey, BROWSER_INTERACTION_MAX_BATCHES_PER_SECOND,
+  BROWSER_INTERACTION_MAX_PENDING, BROWSER_INTERACTION_PROTOCOL, BROWSER_INTERACTION_VIEWPORT,
+  BROWSER_MANUAL_LEASE_MS, BrowserInteractionError, decideBrowserSequence, validateBrowserInteractionBatch,
+  type BrowserFocusState, type BrowserInteractionBatch, type BrowserSafeCursor, type BrowserUserAction,
 } from "./browser-input.js";
+import {
+  BrowserInteractionExecutor, readBrowserCursor, readBrowserFocusState,
+} from "./browser-interaction.js";
 
-export type { BrowserUserAction, BrowserUserActionName } from "./browser-input.js";
+export type {
+  BrowserFocusState, BrowserInteractionBatch, BrowserInteractionEvent, BrowserSafeCursor,
+  BrowserUserAction, BrowserUserActionName,
+} from "./browser-input.js";
 
 const MAX_SESSIONS = 3;
 const IDLE_TTL_MS = 10 * 60_000;
@@ -36,7 +46,7 @@ const POST_ACTION_SETTLE_MS = 450;
 const TEXT_LIMIT = 6_000;
 const ELEMENT_LIMIT = 80;
 const ELEMENT_VALUE_LIMIT = 160;
-const VIEWPORT = { width: 1280, height: 800 } as const;
+const VIEWPORT = BROWSER_INTERACTION_VIEWPORT;
 /** AI 与人工控制权切换：开关显示的是控制权，不是“页面是否可操作”。 */
 export type BrowserControlMode = "agent" | "user";
 /** 用户未把控制权交给 AI 时，AI 单次工具调用最多等待三次。 */
@@ -46,6 +56,7 @@ export const BROWSER_CONTROL_WAIT_MS = 1_500;
 
 export interface BrowserUsePublicStatus {
   available: boolean;
+  interactionProtocol: typeof BROWSER_INTERACTION_PROTOCOL;
   browserName: string;
   executableName: string;
   activeSessions: number;
@@ -61,11 +72,35 @@ export interface BrowserPageState {
   url: string;
   title: string;
   updatedAt: number;
+  /** 仅截图实际更新时变化；交互 capture=none 不能触发前端反复重载旧图。 */
+  screenshotUpdatedAt: number;
   viewport: { width: number; height: number };
   /** agent = AI 拥有操作权；user = 用户拥有操作权，AI 必须等待。 */
   controlMode: BrowserControlMode;
   controlChangedAt: number;
+  /** 批量交互协议版本；0/缺失表示客户端应回退到旧 operate 动作。 */
+  interactionProtocol: typeof BROWSER_INTERACTION_PROTOCOL;
+  interactionOwner: "agent" | "user" | "idle";
+  safeCursor: BrowserSafeCursor;
+  activeElement: BrowserFocusState | null;
+  manualLeaseUntil: number | null;
+  lastSequence: number;
   error?: string;
+}
+
+export interface BrowserInteractionView {
+  owner: "agent" | "user" | "idle";
+  manualLeaseUntil: number | null;
+  safeCursor: BrowserSafeCursor;
+  capturePending: boolean;
+}
+
+export interface BrowserInteractionResult {
+  ok: true;
+  ackSequence: number;
+  duplicate: boolean;
+  state: BrowserPageState;
+  interaction: BrowserInteractionView;
 }
 
 export interface BrowserSnapshotElement {
@@ -105,6 +140,14 @@ interface BrowserSession {
   queue: Promise<unknown>;
   controlMode: BrowserControlMode;
   controlChangedAt: number;
+  interactionExecutor: BrowserInteractionExecutor;
+  lastSequence: number;
+  manualLeaseUntil: number;
+  safeCursor: BrowserSafeCursor;
+  activeElement: BrowserFocusState | null;
+  capturePending: boolean;
+  pendingInteractions: number;
+  recentInteractionStarts: number[];
 }
 
 let sharedBrowser: Browser | null = null;
@@ -116,6 +159,7 @@ export function getBrowserUsePublicStatus(): BrowserUsePublicStatus {
   const executable = findBrowserExecutable();
   return {
     available: Boolean(executable),
+    interactionProtocol: BROWSER_INTERACTION_PROTOCOL,
     browserName: executable ? browserDisplayName(executable) : "",
     executableName: executable ? basename(executable) : "",
     activeSessions: sessions.size,
@@ -163,7 +207,11 @@ async function getBrowser(): Promise<Browser> {
     ]).finally(() => { if (timer) clearTimeout(timer); });
     browser.on("disconnected", () => {
       if (sharedBrowser === browser) sharedBrowser = null;
-      for (const item of sessions.values()) item.state.error = "浏览器进程已退出，请重新打开页面";
+      for (const item of sessions.values()) {
+        item.state.error = "浏览器进程已退出，请重新打开页面";
+        item.manualLeaseUntil = 0;
+        item.capturePending = false;
+      }
     });
     sharedBrowser = browser;
     return browser;
@@ -242,13 +290,36 @@ async function installNetworkGuard(session: BrowserSession, context: BrowserCont
   });
 }
 
+function refreshInteractionState(session: BrowserSession, now = Date.now()): void {
+  const leaseActive = session.manualLeaseUntil > now;
+  session.state.interactionProtocol = BROWSER_INTERACTION_PROTOCOL;
+  session.state.controlMode = session.controlMode;
+  session.state.controlChangedAt = session.controlChangedAt;
+  session.state.interactionOwner = session.controlMode === "agent"
+    ? "agent"
+    : leaseActive ? "user" : "idle";
+  session.state.manualLeaseUntil = leaseActive ? session.manualLeaseUntil : null;
+  session.state.safeCursor = session.safeCursor;
+  session.state.activeElement = session.activeElement ? { ...session.activeElement } : null;
+  session.state.lastSequence = session.lastSequence;
+}
+
+function interactionView(session: BrowserSession): BrowserInteractionView {
+  refreshInteractionState(session);
+  return {
+    owner: session.state.interactionOwner,
+    manualLeaseUntil: session.state.manualLeaseUntil,
+    safeCursor: session.state.safeCursor,
+    capturePending: session.capturePending,
+  };
+}
+
 function enqueue<T>(session: BrowserSession, action: () => Promise<T>): Promise<T> {
   // 在入队时立刻续命，避免旧请求排队期间被空闲回收器误关。
   session.lastAccessAt = Date.now();
   const run = session.queue.then(async () => {
     session.lastAccessAt = Date.now();
-    session.state.controlMode = session.controlMode;
-    session.state.controlChangedAt = session.controlChangedAt;
+    refreshInteractionState(session);
     session.state.busy = true;
     session.state.error = undefined;
     try {
@@ -264,6 +335,7 @@ function enqueue<T>(session: BrowserSession, action: () => Promise<T>): Promise<
       session.state.busy = false;
       session.lastAccessAt = Date.now();
       session.state.updatedAt = Date.now();
+      refreshInteractionState(session);
     }
   });
   session.queue = run.then(() => undefined, () => undefined);
@@ -281,6 +353,7 @@ async function captureState(session: BrowserSession): Promise<void> {
     timeout: SCREENSHOT_TIMEOUT_MS,
   });
   session.state.updatedAt = Date.now();
+  session.state.screenshotUpdatedAt = session.state.updatedAt;
 }
 
 async function readSnapshot(page: Page): Promise<BrowserSnapshot> {
@@ -391,6 +464,14 @@ export async function openBrowser(
       queue: Promise.resolve(),
       controlMode: "agent",
       controlChangedAt: Date.now(),
+      interactionExecutor: new BrowserInteractionExecutor(),
+      lastSequence: 0,
+      manualLeaseUntil: 0,
+      safeCursor: "default",
+      activeElement: null,
+      capturePending: false,
+      pendingInteractions: 0,
+      recentInteractionStarts: [],
       state: {
         sessionId,
         active: true,
@@ -398,9 +479,16 @@ export async function openBrowser(
         url: "about:blank",
         title: "",
         updatedAt: Date.now(),
+        screenshotUpdatedAt: 0,
         viewport: { ...VIEWPORT },
         controlMode: "agent",
         controlChangedAt: Date.now(),
+        interactionProtocol: BROWSER_INTERACTION_PROTOCOL,
+        interactionOwner: "agent",
+        safeCursor: "default",
+        activeElement: null,
+        manualLeaseUntil: null,
+        lastSequence: 0,
       },
     };
     sessions.set(sessionId, session);
@@ -409,6 +497,11 @@ export async function openBrowser(
     context.on("page", (next) => {
       if (next === page || next.isClosed()) return;
       session!.page = next;
+      // 新页面不继承旧页面的按下键/按钮与焦点；sequence 仍保持会话级单调。
+      session!.interactionExecutor = new BrowserInteractionExecutor();
+      session!.safeCursor = "default";
+      session!.activeElement = null;
+      session!.manualLeaseUntil = 0;
       setupPage(session!, next);
     });
     startSweeper();
@@ -559,17 +652,144 @@ export async function userActOnBrowser(
   });
 }
 
+/**
+ * Browser Use 新批量交互入口。
+ * - sequence 在当前会话内单调递增；同 sequence 幂等返回，不回放旧动作；
+ * - 每会话最多 2 个待处理 batch、30 batch/s，超过给前端可重试错误；
+ * - 用户控制权在入队前与执行前各校验一次，防止排队期间切回 AI 后误执行；
+ * - capture=settled 才更新截图，pointermove 等高频事件不会触发截图风暴。
+ */
+export async function interactWithBrowser(
+  rawSessionId: unknown,
+  rawBatch: unknown,
+): Promise<BrowserInteractionResult> {
+  const session = requireSession(rawSessionId);
+  const batch: BrowserInteractionBatch = validateBrowserInteractionBatch(rawBatch);
+  assertUserBrowserControl(rawSessionId);
+
+  if (session.pendingInteractions >= BROWSER_INTERACTION_MAX_PENDING) {
+    throw new BrowserInteractionError(
+      "interaction_queue_busy",
+      "浏览器输入队列已满，请稍后再试；当前页面和已输入内容不会丢失",
+      429,
+      true,
+    );
+  }
+  const now = Date.now();
+  session.recentInteractionStarts = session.recentInteractionStarts.filter((at) => now - at < 1_000);
+  if (session.recentInteractionStarts.length >= BROWSER_INTERACTION_MAX_BATCHES_PER_SECOND) {
+    throw new BrowserInteractionError(
+      "input_rate_limited",
+      "浏览器输入过于频繁，请稍候再继续；已发送的操作不会被重复执行",
+      429,
+      true,
+    );
+  }
+  session.recentInteractionStarts.push(now);
+  session.pendingInteractions += 1;
+  const acceptedAt = Date.now();
+  let metricResult = "success";
+
+  try {
+    return await enqueue(session, async () => {
+      observeHistogram("browser_interaction_queue_wait_milliseconds", Date.now() - acceptedAt);
+      // 排队期间用户可能把控制权切回 AI；不能把旧的人工 batch 继续投给页面。
+      assertUserBrowserControl(rawSessionId);
+
+      const sequenceDecision = decideBrowserSequence(session.lastSequence, batch.sequence);
+      if (sequenceDecision === "conflict") {
+        throw new BrowserInteractionError(
+          "interaction_sequence_conflict",
+          "浏览器输入序号已过期，请按最新画面重新操作",
+          409,
+          true,
+        );
+      }
+      if (sequenceDecision === "duplicate") {
+        metricResult = "duplicate";
+        refreshInteractionState(session);
+        return {
+          ok: true as const,
+          ackSequence: session.lastSequence,
+          duplicate: true,
+          state: {
+            ...session.state,
+            activeElement: session.state.activeElement ? { ...session.state.activeElement } : null,
+          },
+          interaction: interactionView(session),
+        };
+      }
+
+      const hasCoordinateEvent = batch.events.some(
+        (event) => event.type === "pointer" || (event.type === "wheel" && event.x !== undefined && event.y !== undefined),
+      );
+      const cursor = await session.interactionExecutor.execute(latestPage(session), batch);
+      if (hasCoordinateEvent) session.safeCursor = cursor;
+      session.lastSequence = batch.sequence;
+      session.manualLeaseUntil = Date.now() + BROWSER_MANUAL_LEASE_MS;
+      session.activeElement = await readBrowserFocusState(latestPage(session));
+
+      if (batch.capture === "settled") {
+        incCounter("browser_interaction_screenshot_total", { trigger: "settled" });
+        session.capturePending = true;
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await captureState(session).catch((err) => {
+          // 文本可能已成功写入页面；截图失败不能诱导前端重放输入，只标记画面待恢复。
+          session.state.error = err instanceof Error ? err.message : String(err);
+        });
+        session.capturePending = false;
+      }
+
+      // 只记录批次规模和截图意图，绝不记录文本、按键正文或页面内容。
+      writeAudit("browser.userInteraction", {
+        sessionId: session.id,
+        eventCount: batch.events.length,
+        capture: batch.capture ?? "none",
+      });
+      refreshInteractionState(session);
+      return {
+        ok: true as const,
+        ackSequence: session.lastSequence,
+        duplicate: false,
+        state: {
+          ...session.state,
+          activeElement: session.state.activeElement ? { ...session.state.activeElement } : null,
+        },
+        interaction: interactionView(session),
+      };
+    });
+  } catch (err) {
+    metricResult = err instanceof BrowserInteractionError ? err.code : "input_failed";
+    throw err;
+  } finally {
+    session.pendingInteractions = Math.max(0, session.pendingInteractions - 1);
+    session.lastAccessAt = Date.now();
+    incCounter("browser_interaction_batches_total", { result: metricResult });
+    observeHistogram("browser_interaction_batch_duration_milliseconds", Date.now() - acceptedAt);
+  }
+}
+
 export function getBrowserPageState(rawSessionId: unknown): BrowserPageState | null {
   const sessionId = normalizeBrowserSessionId(rawSessionId);
   const session = sessions.get(sessionId);
-  return session ? { ...session.state } : null;
+  if (!session) return null;
+  refreshInteractionState(session);
+  return {
+    ...session.state,
+    activeElement: session.state.activeElement ? { ...session.state.activeElement } : null,
+  };
 }
 
 /** 人工操作必须先取得用户控制权；否则 UI 开关与真实执行会脱节。 */
 export function assertUserBrowserControl(rawSessionId: unknown): void {
   const session = requireSession(rawSessionId);
   if (session.controlMode !== "user") {
-    throw new Error("浏览器当前由 AI 控制，请先将右上角「浏览器控制」切换为「用户操作」");
+    throw new BrowserInteractionError(
+      "human_control_active",
+      "浏览器当前由 AI 控制，请先将右上角「浏览器控制」切换为「用户操作」",
+      409,
+      true,
+    );
   }
 }
 
@@ -583,14 +803,24 @@ export function setBrowserControl(rawSessionId: unknown, mode: BrowserControlMod
     throw new Error("浏览器控制权只能是 agent 或 user");
   }
   if (session.controlMode !== mode) {
+    const previous = session.controlMode;
     session.controlMode = mode;
     session.controlChangedAt = Date.now();
-    session.state.controlMode = mode;
-    session.state.controlChangedAt = session.controlChangedAt;
+    session.manualLeaseUntil = 0;
+    session.capturePending = false;
     session.lastAccessAt = session.controlChangedAt;
     writeAudit("browser.controlChanged", { sessionId: session.id, mode });
+    // 从用户模式切回 AI 时补齐 pointer/key release；切到用户时也清掉旧手势，
+    // 避免上一次 AI/手动操作留下按住的修饰键。释放异步执行，不阻塞开关响应。
+    if (previous === "user" || mode === "user") {
+      void enqueue(session, () => session.interactionExecutor.release(latestPage(session))).catch(() => {});
+    }
   }
-  return { ...session.state };
+  refreshInteractionState(session);
+  return {
+    ...session.state,
+    activeElement: session.state.activeElement ? { ...session.state.activeElement } : null,
+  };
 }
 
 export interface BrowserAgentControlWaitResult {
@@ -670,6 +900,8 @@ export async function closeBrowserSession(rawSessionId: unknown): Promise<boolea
   const sessionId = normalizeBrowserSessionId(rawSessionId);
   const session = sessions.get(sessionId);
   if (!session) return false;
+  session.manualLeaseUntil = 0;
+  session.capturePending = false;
   sessions.delete(sessionId);
   await session.context.close().catch(() => {});
   writeAudit("browser.closed", { sessionId });
@@ -702,7 +934,9 @@ function startSweeper(): void {
   sweepTimer = setInterval(() => {
     const cutoff = Date.now() - IDLE_TTL_MS;
     for (const [id, session] of sessions) {
-      if (!session.state.busy && session.lastAccessAt < cutoff) {
+      if (!session.state.busy && session.pendingInteractions === 0 && session.lastAccessAt < cutoff) {
+        session.manualLeaseUntil = 0;
+        session.capturePending = false;
         sessions.delete(id);
         void session.context.close().catch(() => {});
         writeAudit("browser.idleClosed", { sessionId: id });
