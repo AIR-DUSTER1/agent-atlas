@@ -134,8 +134,12 @@ test("求职采集实时画面：dock 支持 job 源且不抢占 Browser Use 会
   assert.match(dock, /lastJobFrameId = -1;/, "重开面板强制拉一帧新画面");
   // Vue 端 screenReady 重置必须跟随 src 变化，不能跟着快照推送走（状态文本
   // 变化时 img 不触发 load，无条件重置会把画面隐藏且不再恢复）。
+  // 换图时旧画面必须保持可见：新图先离屏预加载，成功后才原子替换，
+  // 只有 src 清空才收起画面（否则每次换帧都有一帧空白 —— 真实闪烁根因）。
   const dockVue = await readClientFiles(["views/browser/browser-dock-vue.vue"]);
-  assert.match(dockVue, /watch\(screenshotSrc, \(\) => \{ screenReady\.value = false; \}\)/);
+  assert.match(dockVue, /watch\(screenshotSrc, async \(next\) => \{[\s\S]*if \(!next\) \{[\s\S]*screenReady\.value = false;/);
+  assert.match(dockVue, /displayedScreenshotSrc\.value = next;\s*screenReady\.value = true;/);
+  assert.match(dockVue, /if \(!loaded\) \{[\s\S]*if \(!displayedScreenshotSrc\.value\) screenReady\.value = false;/);
   assert.doesNotMatch(dockVue, /store\.apply\(window\.__agentatlasBrowserDock \?\? null\);\s*screenReady\.value = false/);
   // chat 流收到 job_progress 必须驱动画面打开
   assert.match(events, /case "job_progress":[\s\S]*notifyJobLiveProgress/);
