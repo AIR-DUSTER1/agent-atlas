@@ -691,15 +691,26 @@ export async function loginNativeJob(platform: JobPlatform, dataDir: string): Pr
       await page.goto(LOGIN_URLS[platform], { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
       await page.bringToFront().catch(() => {});
       const deadline = Date.now() + LOGIN_TIMEOUT_MS;
+      // cookie 数量只作旁证：BOSS 登录页本身就会下发埋点/预置 cookie，首跳后
+      // 数量即增长，单看数量会把「还没登录」误判成成功（真实事故）——必须等
+      // 登录态 DOM 命中，或 URL 已真正离开登录域且停留过一拍才认。
+      let offLoginSince = 0;
       while (Date.now() < deadline) {
         await page.waitForTimeout(2_000);
         updateJobLive({ message: "等待扫码/登录中" });
         if (await loginDomHit(context, platform, runtime)) {
           return { ok: true, output: `${JOB_PLATFORM_LABELS[platform]}登录成功，登录态已保存到本地浏览器资料。` };
         }
+        const pageUrl = page.url();
+        const offLogin = !/login|passport|signin|verify|captcha|zhipin\.com\/web\/user/i.test(pageUrl);
         const cookies = await context.cookies();
-        if (cookies.length > before && !/login|passport|signin|verify|captcha/i.test(page.url())) {
-          return { ok: true, output: `${JOB_PLATFORM_LABELS[platform]}登录 cookie 已保存。` };
+        if (offLogin && cookies.length > before && pageUrl.startsWith("http")) {
+          if (!offLoginSince) offLoginSince = Date.now();
+          if (Date.now() - offLoginSince >= 4_000) {
+            return { ok: true, output: `${JOB_PLATFORM_LABELS[platform]}登录 cookie 已保存。` };
+          }
+        } else {
+          offLoginSince = 0;
         }
       }
       return { ok: false, output: `${JOB_PLATFORM_LABELS[platform]}登录等待超时，请重新点击登录按钮。` };
