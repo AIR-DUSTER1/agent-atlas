@@ -6,9 +6,14 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  closeBrowserSession, ensureBrowserSession, getBrowserPageState, getBrowserScreenshot, getBrowserUsePublicStatus,
-  openBrowser, userActOnBrowser, type BrowserUserAction,
+  assertUserBrowserControl, closeBrowserSession, ensureBrowserSession, getBrowserPageState, getBrowserScreenshot,
+  getBrowserUsePublicStatus, interactWithBrowser, openBrowser, setBrowserControl, userActOnBrowser,
+  type BrowserControlMode, type BrowserUserAction,
 } from "../browser-use.js";
+import {
+  BROWSER_INTERACTION_MAX_BODY_BYTES, BROWSER_INTERACTION_MAX_EVENTS, BROWSER_USER_INPUT_TEXT_LIMIT,
+  BrowserInteractionError,
+} from "../browser-input.js";
 import { parsedJsonOf, BodyTooLargeError, respondBadRequest } from "../middleware/http-body.js";
 import { z } from "zod";
 
@@ -18,19 +23,70 @@ export const browserNavigateBodySchema = z.object({
 }).passthrough();
 // close 不读请求体：空形状 schema 保留 2MB 与 JSON 有效性防线
 export const browserCloseBodySchema = z.object({}).passthrough();
-// 用户手动操作：动作枚举与坐标/文本形状在 schema 层先拦，语义范围由服务层校验。
-export const browserOperateBodySchema = z.object({
-  action: z.enum(["click", "type", "press", "scroll", "clear"], {
-    error: "action 必须是 click / type / press / scroll / clear",
+const pointerButtonSchema = z.enum(["left", "middle", "right"], {
+  error: "pointer.button 只能是 left / middle / right",
+});
+
+const interactionEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("pointer"),
+    event: z.enum(["move", "down", "up", "cancel"], { error: "pointer.event 只能是 move / down / up / cancel" }),
+    x: z.number().int().min(0).max(1_279),
+    y: z.number().int().min(0).max(799),
+    buttons: z.number().int().min(0).max(31),
+    pointerId: z.number().int().min(0),
+    button: pointerButtonSchema.optional(),
+    clickCount: z.number().int().min(1).max(3).optional(),
   }),
-  x: z.number({ error: "x 必须是数字" }).optional(),
-  y: z.number({ error: "y 必须是数字" }).optional(),
-  text: z.string({ error: "text 必须是字符串" }).optional(),
-  key: z.string({ error: "key 必须是字符串" }).optional(),
-  deltaY: z.number({ error: "deltaY 必须是数字" }).optional(),
-}).passthrough();
+  z.object({
+    type: z.literal("wheel"),
+    x: z.number().int().min(0).max(1_279).optional(),
+    y: z.number().int().min(0).max(799).optional(),
+    deltaX: z.number(),
+    deltaY: z.number(),
+  }),
+  z.object({
+    type: z.literal("key"),
+    action: z.enum(["down", "up", "press"], { error: "key.action 只能是 down / up / press" }),
+    key: z.string().min(1).max(64),
+  }),
+  z.object({
+    type: z.literal("text"),
+    text: z.string().min(1).max(BROWSER_USER_INPUT_TEXT_LIMIT),
+    source: z.enum(["typing", "composition"], { error: "text.source 只能是 typing / composition" }),
+  }),
+  z.object({
+    type: z.literal("cancel"),
+    reason: z.string().max(80).optional(),
+  }),
+]);
+
+const interactionBatchSchema = z.object({
+  action: z.literal("interaction"),
+  sequence: z.number().int().positive(),
+  capture: z.enum(["none", "settled"]).optional(),
+  events: z.array(interactionEventSchema).min(1).max(BROWSER_INTERACTION_MAX_EVENTS),
+});
+
+const legacyOperateSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("click"), x: z.number(), y: z.number() }),
+  z.object({ action: z.literal("type"), text: z.string().min(1).max(BROWSER_USER_INPUT_TEXT_LIMIT) }),
+  z.object({ action: z.literal("press"), key: z.string().min(1).max(64) }),
+  z.object({ action: z.literal("scroll"), deltaY: z.number() }),
+  z.object({ action: z.literal("clear") }),
+]);
+
+// 新老协议同时接受：求职登录窗口继续使用单动作；Browser Use 前端优先发批量信封。
+export const browserOperateBodySchema = z.union([interactionBatchSchema, legacyOperateSchema], {
+  error: "操作请求格式非法：请使用批量 interaction 或 legacy click/type/press/scroll/clear",
+});
 // 手动打开浏览器与导航同一形状（url 只在新建会话时需要），单独导出别名。
 export const browserEnsureBodySchema = browserNavigateBodySchema;
+
+/** 地址栏右侧控制权开关：agent = AI 操作；user = 用户操作。 */
+export const browserControlBodySchema = z.object({
+  mode: z.enum(["agent", "user"], { error: "mode 必须是 agent 或 user" }),
+});
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
@@ -38,6 +94,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(body));
+}
+
+function sendBrowserError(res: ServerResponse, err: unknown): void {
+  if (err instanceof BrowserInteractionError) {
+    sendJson(res, err.status, {
+      error: err.code,
+      message: err.message,
+      retryable: err.retryable,
+    });
+    return;
+  }
+  sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
 }
 
 export function handleBrowserStatus(res: ServerResponse): void {
@@ -96,11 +164,12 @@ export async function handleBrowserNavigate(
     const body = parsedJsonOf<{ url?: unknown }>(req)!;
     const url = typeof body.url === "string" ? body.url.trim() : "";
     if (!url) throw new Error("请输入要访问的网址");
-    const result = await openBrowser(rawSessionId, url, false);
+    assertUserBrowserControl(rawSessionId);
+    const result = await openBrowser(rawSessionId, url, false, "user");
     sendJson(res, 200, { ok: true, url: result.state.url, title: result.state.title });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
-    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    sendBrowserError(res, err);
   }
 }
 
@@ -125,6 +194,26 @@ export async function handleBrowserEnsure(
 }
 
 /**
+ * POST /api/browser/sessions/:id/control —— 显式切换 AI / 用户控制权。
+ * 切换是全量状态，不是短暂提示：AI 工具在 user 模式下最多等待 3 次后跳过。
+ */
+export async function handleBrowserControl(
+  res: ServerResponse,
+  req: IncomingMessage,
+  rawSessionId: string,
+): Promise<void> {
+  try {
+    const body = parsedJsonOf<{ mode?: unknown }>(req)!;
+    const mode = body.mode as BrowserControlMode;
+    const state = setBrowserControl(rawSessionId, mode);
+    sendJson(res, 200, { ok: true, state });
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
  * POST /api/browser/sessions/:id/operate —— 用户在右侧画面手动操作浏览器。
  * 会话归属仍由 app.ts 的 guardBrowserSession 校验（设备/userId 隔离），
  * 输入内容不落日志、不写审计；动作经同一串行队列，排队执行。
@@ -135,11 +224,26 @@ export async function handleBrowserOperate(
   rawSessionId: string,
 ): Promise<void> {
   try {
-    const body = parsedJsonOf<BrowserUserAction>(req)!;
-    const result = await userActOnBrowser(rawSessionId, body);
+    const rawContentLength = req.headers["content-length"];
+    const declaredBytes = Number(Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength ?? 0) || 0;
+    const body = parsedJsonOf<Record<string, unknown>>(req)!;
+    const encodedBytes = Math.max(declaredBytes, Buffer.byteLength(JSON.stringify(body), "utf8"));
+    if (encodedBytes > BROWSER_INTERACTION_MAX_BODY_BYTES) {
+      throw new BrowserInteractionError(
+        "invalid_interaction",
+        "单次交互请求最多 " + BROWSER_INTERACTION_MAX_BODY_BYTES / 1024 + " KiB，请减少事件或文本后重试",
+        400,
+      );
+    }
+    if (body.action === "interaction") {
+      const result = await interactWithBrowser(rawSessionId, body);
+      sendJson(res, 200, result);
+      return;
+    }
+    const result = await userActOnBrowser(rawSessionId, body as unknown as BrowserUserAction);
     sendJson(res, 200, { ok: true, state: result.state });
   } catch (err) {
     if (err instanceof BodyTooLargeError) { respondBadRequest(res, req, err); return; }
-    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+    sendBrowserError(res, err);
   }
 }

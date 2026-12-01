@@ -114,20 +114,43 @@ test("非管理员设置页不渲染用户管理入口", async ({ page }) => {
   await expect(page.locator('[data-settings-view="models"]')).toBeVisible();
 });
 
-test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async ({ page }) => {
+test("Browser Use 右侧浏览器面板可打开、直接操作、跟随会话列并关闭", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await login(page);
   await createChat(page);
 
-  // M4 4.6：1:1 过渡树已退役，改为真实 UI 驱动 —— 服务端 mock 产出带
-  // browserUse 载荷的 browser_open 工具结果，前端据此自动打开右侧画面。
-  // 画面轮询由 route 拦截（不启动真实浏览器）。
   const sessionId = await page.evaluate(async () => {
     const list = await fetch("/api/sessions", { credentials: "include" }).then((r) => r.json()) as Array<{ id: string }>;
     return list[0]?.id ?? "";
   });
   expect(sessionId).toBeTruthy();
+  let controlMode: "agent" | "user" = "agent";
+  let lastSequence = 0;
+  const interactionBodies: Array<{ sequence: number; events: Array<{ type: string; text?: string }> }> = [];
+  const pageState = () => ({
+    sessionId,
+    active: true,
+    busy: false,
+    url: "https://example.com/",
+    title: "Browser Use Test",
+    updatedAt: Date.now(),
+    screenshotUpdatedAt: Date.now(),
+    viewport: { width: 1280, height: 800 },
+    controlMode,
+    controlChangedAt: Date.now(),
+    interactionProtocol: 1,
+    interactionOwner: controlMode === "agent" ? "agent" : "user",
+    safeCursor: "text",
+    activeElement: controlMode === "user"
+      ? {
+        tag: "input", role: "", type: "text", labelHint: "搜索", editable: true, hasSelection: false,
+        caret: { x: 640, y: 400, height: 20 },
+      }
+      : null,
+    manualLeaseUntil: controlMode === "user" ? Date.now() + 5_000 : null,
+    lastSequence,
+  });
   await page.route("**/api/browser/sessions/**", async (route) => {
     const url = route.request().url();
     if (url.includes("/screenshot")) {
@@ -139,17 +162,36 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
       return;
     }
     if (route.request().method() === "GET") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(pageState()) });
+      return;
+    }
+    if (url.includes("/control")) {
+      const body = route.request().postDataJSON() as { mode?: "agent" | "user" };
+      controlMode = body.mode === "user" ? "user" : "agent";
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, state: pageState() }) });
+      return;
+    }
+    if (url.includes("/operate")) {
+      const body = route.request().postDataJSON() as {
+        sequence: number;
+        events: Array<{ type: string; text?: string }>;
+      };
+      interactionBodies.push(body);
+      lastSequence = body.sequence;
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          sessionId,
-          active: true,
-          busy: false,
-          url: "https://example.com/",
-          title: "Browser Use Test",
-          updatedAt: Date.now(),
-          viewport: { width: 1280, height: 800 },
+          ok: true,
+          ackSequence: body.sequence,
+          duplicate: false,
+          state: pageState(),
+          interaction: {
+            owner: "user",
+            manualLeaseUntil: Date.now() + 5_000,
+            safeCursor: "text",
+            capturePending: false,
+          },
         }),
       });
       return;
@@ -163,7 +205,50 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
   await expect(page.locator("#main")).toHaveClass(/browser-open/);
   await expect(page.locator("#browser-dock-title")).toHaveText("Browser Use Test");
   await expect(page.locator("#browser-dock-url")).toHaveText("https://example.com/");
-  await expect(page.locator("#browser-dock-state")).toHaveText("实时连接");
+  await expect(page.locator("#browser-dock-state")).toHaveText("AI 控制");
+  await expect(page.locator("#browser-dock-control-switch")).toBeVisible();
+  await expect(page.locator("#browser-dock-interaction-status")).toContainText("切换到");
+
+  // 会话列是关闭按钮、消息流和输入框的唯一定位锚点。
+  expect(await page.evaluate(() => {
+    const lane = document.getElementById("conversation-lane");
+    return Boolean(
+      lane
+      && lane.contains(document.getElementById("chat-scroll"))
+      && lane.contains(document.getElementById("composer"))
+      && lane.querySelector(".scroll-bottom-btn"),
+    );
+  })).toBe(true);
+
+  await page.locator("#browser-dock-control-switch").click();
+  await expect(page.locator("#browser-dock-ime")).toHaveCount(1);
+  await expect(page.locator("#browser-dock-interaction-status")).toContainText("可直接输入");
+  // 远端聚焦输入框后，截图上必须叠出输入竖线（headless 截图本身不含系统 caret）。
+  // 1×1 测试图被渲染成 3×3（含边框），所以竖线定位按百分比换算后应落在图片内部。
+  const caretBox = await page.locator("#browser-dock-caret").boundingBox();
+  const screenBox = await page.locator("#browser-dock-screen").boundingBox();
+  expect(caretBox).not.toBeNull();
+  expect(screenBox).not.toBeNull();
+  expect(caretBox!.x).toBeGreaterThanOrEqual(screenBox!.x);
+  expect(caretBox!.x).toBeLessThanOrEqual(screenBox!.x + screenBox!.width);
+  expect(caretBox!.y).toBeGreaterThanOrEqual(screenBox!.y);
+  expect(caretBox!.y).toBeLessThanOrEqual(screenBox!.y + screenBox!.height);
+  await page.evaluate(() => {
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    const rect = screen.getBoundingClientRect();
+    const x = rect.left + Math.max(0.1, rect.width * 0.25);
+    const y = rect.top + Math.max(0.1, rect.height * 0.25);
+    screen.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, clientX: x, clientY: y, button: 0, buttons: 1, pointerId: 11,
+    }));
+    screen.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true, clientX: x, clientY: y, button: 0, buttons: 0, pointerId: 11,
+    }));
+  });
+  await expect.poll(() => interactionBodies.some((body) => body.events.some((event) => event.type === "pointer"))).toBe(true);
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("browser-dock-ime");
+  await page.keyboard.type("abc");
+  await expect.poll(() => interactionBodies.some((body) => body.events.some((event) => event.type === "text" && event.text === "abc"))).toBe(true);
 
   // 后台会话不能抢占当前画面；切回原会话后必须恢复对应浏览器。
   await createChat(page);
@@ -178,7 +263,6 @@ test("Browser Use 右侧浏览器面板可打开、切换布局并关闭", async
   await expect(page.locator("#main")).not.toHaveClass(/browser-open/);
   expect(pageErrors).toEqual([]);
 });
-
 test("求职登录失败会在结论中给出设置入口", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

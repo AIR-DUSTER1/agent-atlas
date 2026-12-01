@@ -4,14 +4,38 @@
  * 截图地址与 ready 类、空态文案、关闭按钮只发命令面意图、快照重复推送幂等。
  * 数据全部经 window 快照通道注入（bundle 与 1:1 副本是两个 pinia 实例）。
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
 import BrowserDockVue from "../../src/client/views/browser/browser-dock-vue.vue";
 import type { BrowserDockSnapshot } from "../../src/client/stores/browser/browser-dock.js";
 import { state } from "../../src/client/core/state.js";
+import { remoteCaretPlacement } from "../../src/client/modules/remote-caret.js";
 
 let pinia: Pinia;
+
+/**
+ * 可控 Image 替身：组件用离屏 Image 预加载新截图，测试需要决定「何时加载完成」，
+ * 才能断言换图期间旧画面不消失。
+ */
+const pendingImages: Array<{ src: string; onload: (() => void) | null; onerror: (() => void) | null }> = [];
+
+function installImageStub(): void {
+  pendingImages.length = 0;
+  vi.stubGlobal("Image", class {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() { pendingImages.push(this); }
+    src = "";
+  });
+}
+
+function flushLastImage(success = true): void {
+  const image = pendingImages[pendingImages.length - 1];
+  if (!image) throw new Error("没有待处理的预加载图片");
+  if (success) image.onload?.();
+  else image.onerror?.();
+}
 
 function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnapshot {
   return {
@@ -25,6 +49,15 @@ function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnap
     meta: "更新于 10:00:00 · 会话隔离",
     screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=1",
     interactive: true,
+    controlMode: "user",
+    controlChangedAt: 1,
+    interactionProtocol: 0,
+    interactionOwner: "idle",
+    safeCursor: "default",
+    activeElement: null,
+    manualLeaseUntil: null,
+    lastSequence: 0,
+    controlSwitchVisible: true,
     emptyVisible: false,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -40,6 +73,11 @@ beforeEach(() => {
   window.__agentatlasBrowserDockListeners = new Set();
   window.__agentatlasBrowserDockCommands = {};
   state.currentId = "chat-1";
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function mountPanel(): void {
@@ -81,6 +119,7 @@ describe("Browser Use 画面", () => {
   });
 
   it("快照推送后即时更新文案与截图地址", async () => {
+    installImageStub();
     mountPanel();
     window.__agentatlasBrowserDock = snapshot({ title: "新页面", url: "https://example.com/next", stateTone: "busy", stateText: "AI 操作中" });
     for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
@@ -89,7 +128,68 @@ describe("Browser Use 画面", () => {
     expect(document.getElementById("browser-dock-url")?.textContent).toBe("https://example.com/next");
     expect(document.getElementById("browser-dock-state")?.textContent).toBe("AI 操作中");
     expect(document.getElementById("browser-dock-state")?.className).toContain("busy");
+    expect(pendingImages.at(-1)?.src).toContain("/screenshot?v=1");
+    flushLastImage();
+    await flushPromises();
     expect(document.getElementById("browser-dock-screen")?.getAttribute("src")).toContain("/screenshot?v=1");
+  });
+
+  it("换截图时旧画面保持可见，新图预加载完成后才原子切换", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
+
+    window.__agentatlasBrowserDock = snapshot({ screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=2" });
+    for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
+    await flushPromises();
+    // 预加载尚未完成：旧图必须仍然可见，ready 不得被清掉
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
+    expect(pendingImages.at(-1)?.src).toContain("/screenshot?v=2");
+
+    flushLastImage();
+    await flushPromises();
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=2");
+  });
+
+  it("新截图拉取失败时保留旧画面，不清空也不隐藏", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    expect(screen.classList.contains("ready")).toBe(true);
+
+    window.__agentatlasBrowserDock = snapshot({ screenshotSrc: "/api/browser/sessions/sess-1/screenshot?v=broken" });
+    for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
+    await flushPromises();
+    flushLastImage(false);
+    await flushPromises();
+    expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
+  });
+
+  it("截图地址被清空时收起画面并撤销 ready", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot();
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    expect(screen.classList.contains("ready")).toBe(true);
+
+    window.__agentatlasBrowserDock = snapshot({ screenshotSrc: "" });
+    for (const listener of window.__agentatlasBrowserDockListeners ?? []) listener();
+    await flushPromises();
+    expect(screen.classList.contains("ready")).toBe(false);
+    expect(screen.getAttribute("src")).toBeNull();
   });
 
   it("visible=false 时收起并带 hidden 类", async () => {
@@ -125,16 +225,18 @@ describe("Browser Use 画面", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it("截图 load 成功后加上 ready 类（CSS 靠它显示画面）", async () => {
+  it("截图离屏预加载成功后才加 ready 类（CSS 靠它显示画面）", async () => {
+    installImageStub();
     window.__agentatlasBrowserDock = snapshot();
     mountPanel();
-    // 先让初始快照的 src 变化跑完 watch 调度（src 变化会重置 ready），再发 load
     await flushPromises();
     const screen = document.getElementById("browser-dock-screen")!;
+    // 预加载尚未完成：不能提前显示（否则就是先空白再出图）
     expect(screen.classList.contains("ready")).toBe(false);
-    screen.dispatchEvent(new Event("load"));
+    flushLastImage();
     await flushPromises();
     expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
   });
 
   it("地址栏点击进入编辑，回车只发导航命令意图", async () => {
@@ -200,6 +302,19 @@ describe("Browser Use 画面", () => {
     expect(operate).toHaveBeenCalledWith({ action: "clear" });
   });
 
+  it("agent 控制时手动操作禁用；切换开关发出控制权命令", async () => {
+    const setControl = vi.fn().mockResolvedValue(true);
+    window.__agentatlasBrowserDockCommands = { setControl };
+    window.__agentatlasBrowserDock = snapshot({ controlMode: "agent" });
+    await mountAndSettle();
+    expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
+    const control = document.getElementById("browser-dock-control-switch") as HTMLElement;
+    expect(control).toBeTruthy();
+    control.click();
+    await flushPromises();
+    expect(setControl).toHaveBeenCalledWith("user");
+  });
+
   it("快照未声明 interactive 时手动操作栏禁用", async () => {
     window.__agentatlasBrowserDock = snapshot({
       interactive: false,
@@ -209,6 +324,88 @@ describe("Browser Use 画面", () => {
     });
     await mountAndSettle();
     expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("批量协议：pointerdown/up 合并为规范事件并携带 settled 截图意图", async () => {
+    const interact = vi.fn().mockResolvedValue({
+      ok: true,
+      ackSequence: 1,
+      duplicate: false,
+      interaction: { owner: "user", manualLeaseUntil: Date.now() + 5_000, safeCursor: "text", capturePending: false },
+    });
+    window.__agentatlasBrowserDockCommands = { interact };
+    window.__agentatlasBrowserDock = snapshot({
+      interactionProtocol: 1,
+      interactionOwner: "user",
+      safeCursor: "text",
+    });
+    await mountAndSettle();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    Object.defineProperty(screen, "naturalWidth", { configurable: true, value: 1_280 });
+    Object.defineProperty(screen, "naturalHeight", { configurable: true, value: 800 });
+    screen.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, left: 0, right: 1_280, bottom: 800,
+      width: 1_280, height: 800, toJSON: () => ({}),
+    });
+    screen.setPointerCapture = vi.fn();
+    screen.releasePointerCapture = vi.fn();
+    screen.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, clientX: 128, clientY: 80, button: 0, buttons: 1, pointerId: 9,
+    }));
+    screen.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true, clientX: 128, clientY: 80, button: 0, buttons: 0, pointerId: 9,
+    }));
+    await flushPromises();
+    expect(interact).toHaveBeenCalledTimes(2);
+    expect(interact.mock.calls[0][0]).toMatchObject({
+      capture: "none",
+      events: [{ type: "pointer", event: "down", x: 128, y: 80, button: "left", pointerId: 9 }],
+    });
+    expect(interact.mock.calls[1][0]).toMatchObject({
+      capture: "settled",
+      events: [{ type: "pointer", event: "up", x: 128, y: 80, button: "left", pointerId: 9 }],
+    });
+    expect(screen.style.cursor).toBe("text");
+  });
+
+  it("批量协议：直接键盘输入按短窗口合并，输入法只在 compositionend 提交一次", async () => {
+    vi.useFakeTimers();
+    const interact = vi.fn().mockResolvedValue({
+      ok: true,
+      ackSequence: 1,
+      duplicate: false,
+      interaction: { owner: "user", manualLeaseUntil: Date.now() + 5_000, safeCursor: "text", capturePending: false },
+    });
+    window.__agentatlasBrowserDockCommands = { interact };
+    window.__agentatlasBrowserDock = snapshot({ interactionProtocol: 1 });
+    await mountAndSettle();
+    const input = document.getElementById("browser-dock-ime") as HTMLTextAreaElement;
+    input.focus();
+    input.value = "abc";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(interact).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+    expect(interact).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      events: [{ type: "text", text: "abc", source: "typing" }],
+      capture: "settled",
+    });
+
+    interact.mockClear();
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.value = "ni";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(interact).not.toHaveBeenCalled();
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(compositionEnd, "data", { value: "你" });
+    input.dispatchEvent(compositionEnd);
+    await flushPromises();
+    expect(interact).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      events: [{ type: "text", text: "你", source: "composition" }],
+      capture: "settled",
+    });
   });
 
   it("空态声明 emptyAction 时显示「打开浏览器」并只发 open 命令", async () => {
@@ -226,5 +423,61 @@ describe("Browser Use 画面", () => {
     expect(button).toBeTruthy();
     button!.dispatchEvent(new Event("click", { bubbles: true }));
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("caret 坐标换算：视口内返回百分比，越界/异常返回 null", () => {
+    expect(remoteCaretPlacement({ x: 640, y: 400, height: 20 })).toEqual({
+      leftPercent: 50,
+      topPercent: 50,
+      heightPercent: 2.5,
+    });
+    // 2px 容差内视为贴边合法（getBoundingClientRect 亚像素误差），超出才拒绝
+    expect(remoteCaretPlacement({ x: 1282, y: 10, height: 20 })).not.toBeNull();
+    expect(remoteCaretPlacement({ x: 1283, y: 10, height: 20 })).toBeNull();
+    expect(remoteCaretPlacement({ x: 10, y: 795, height: 20 })).toBeNull();
+    expect(remoteCaretPlacement({ x: Number.NaN, y: 10, height: 20 })).toBeNull();
+    expect(remoteCaretPlacement({ x: 10, y: 10, height: 0 })).toBeNull();
+    expect(remoteCaretPlacement(null)).toBeNull();
+  });
+
+  it("远端聚焦可编辑元素时在截图上渲染输入光标竖线", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot({
+      interactionProtocol: 1,
+      viewport: { width: 1280, height: 800 },
+      activeElement: {
+        tag: "input", role: "", type: "text", labelHint: "搜索", editable: true, hasSelection: false,
+        caret: { x: 320, y: 200, height: 20 },
+      },
+    });
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    // happy-dom 不做布局：手动给出图片渲染矩形，模拟截图在画布里居中后的实际位置。
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    const wrap = screen.parentElement as HTMLElement;
+    Object.defineProperty(screen, "naturalWidth", { value: 1280, configurable: true });
+    screen.getBoundingClientRect = () => ({ left: 112, top: 50, width: 640, height: 400, right: 752, bottom: 450, x: 112, y: 50, toJSON: () => ({}) });
+    wrap.getBoundingClientRect = () => ({ left: 100, top: 40, width: 660, height: 420, right: 760, bottom: 460, x: 100, y: 40, toJSON: () => ({}) });
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+    const caret = document.getElementById("browser-dock-caret");
+    expect(caret).toBeTruthy();
+    // 320/1280 = 25% → 12 + 640×0.25 = 172；200/800 = 25% → 10 + 400×0.25 = 110
+    expect(caret!.style.left).toBe("172px");
+    expect(caret!.style.top).toBe("110px");
+    expect(caret!.style.height).toBe("10px");
+  });
+
+  it("远端未聚焦可编辑元素时不渲染输入光标", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot({
+      interactionProtocol: 1,
+      activeElement: { tag: "input", role: "", type: "text", labelHint: "搜索", editable: false, hasSelection: false, caret: null },
+    });
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    expect(document.getElementById("browser-dock-caret")).toBeNull();
   });
 });

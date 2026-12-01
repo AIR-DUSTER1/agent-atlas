@@ -12,6 +12,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { JOB_PLATFORMS, useJobStore } from "../../stores/job/job.js";
 import { api } from "../../core/api.js";
 import { useLiveBrowserInput } from "../../modules/live-browser-input.js";
+import { usePreloadedImage } from "../../modules/preloaded-image.js";
 import type { BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
 import { registerJobOpenHook, registerJobCloseHook } from "./job.js";
 
@@ -105,10 +106,12 @@ let loginPollTimer: ReturnType<typeof setInterval> | null = null;
 
 const loginLiveVisible = computed(() => Boolean(store.loggingInPlatform));
 const loginLiveMessage = computed(() => loginLive.value?.message || "正在打开登录页…");
-const loginShot = computed(() => {
+const loginShotTarget = computed(() => {
   const view = loginLive.value;
   return view && view.frameId > 0 ? `/api/job/browser/screenshot?v=${view.frameId}` : "";
 });
+/** 真正显示的地址：预加载成功才替换，避免 <img> 换 src 时先清空再加载的一帧空白（登录窗口抽动根因）。 */
+const { displayedSrc: loginShot } = usePreloadedImage(loginShotTarget);
 
 async function refreshLoginLive(): Promise<void> {
   try {

@@ -10,7 +10,8 @@ import { z } from "zod";
 import { isPluginEnabled } from "./plugin-state.js";
 import {
   actOnBrowser, navigateBrowser, openBrowser, scrollBrowser, snapshotBrowser,
-  type BrowserToolResult,
+  BROWSER_CONTROL_MAX_WAITS, BrowserControlUnavailableError,
+  waitForAgentBrowserControl, type BrowserAgentControlWaitResult, type BrowserToolResult,
 } from "./server/browser-use.js";
 
 const MAX_RESULT_CHARS = 26_000;
@@ -38,6 +39,11 @@ function finalize(action: string, result: BrowserToolResult): string {
       updatedAt: result.state.updatedAt,
       url: result.state.url,
       title: result.state.title,
+      controlMode: result.state.controlMode,
+    },
+    browserControl: {
+      mode: result.state.controlMode,
+      changedAt: result.state.controlChangedAt,
     },
     state: result.state,
     snapshot: result.snapshot,
@@ -65,14 +71,64 @@ function failure(action: string, err: unknown): string {
   });
 }
 
+/** 控制权未交给 AI 时的确定性工具结果，既是模型指令也是前端结论兜底依据。 */
+function skipped(action: string, control: BrowserAgentControlWaitResult): string {
+  const state = control.state;
+  const waited = control.waited;
+  const reason = control.reason === "aborted"
+    ? "本轮已被用户停止，未继续等待浏览器控制权"
+    : waited > 0
+      ? "用户正在操作浏览器，AI 已等待 " + waited + " 次仍未获得控制权"
+      : "用户已接管浏览器，AI 未执行本次操作";
+  return JSON.stringify({
+    ok: false,
+    action,
+    error: reason,
+    browserSkipped: true,
+    skipReason: reason,
+    browserControl: {
+      mode: state?.controlMode ?? "user",
+      waited,
+      maxWaits: control.maxWaits,
+    },
+    currentPage: state ? {
+      title: state.title,
+      url: state.url,
+    } : null,
+    currentResult: "本轮其他已完成任务的工具结果与文本结论保留；跳过步骤不等同于整个任务失败。",
+    nextAction: "请将浏览器地址栏右侧的开关切换为「AI 操作」，然后回复“继续”；不要把这一项说成已完成。",
+    note: "最终结论必须同时写明已完成的结果、跳过的浏览器步骤和跳过原因。",
+  });
+}
+
+async function withAgentControl(
+  action: string,
+  config: ToolRunnableConfig | undefined,
+  run: (sessionId: string) => Promise<BrowserToolResult>,
+): Promise<string> {
+  try {
+    const sessionId = sessionIdFrom(config);
+    const control = await waitForAgentBrowserControl(sessionId, config?.signal);
+    if (!control.allowed) return skipped(action, control);
+    return finalize(action, await run(sessionId));
+  } catch (err) {
+    if (err instanceof BrowserControlUnavailableError) {
+      return skipped(action, {
+        allowed: false,
+        waited: 0,
+        maxWaits: BROWSER_CONTROL_MAX_WAITS,
+        reason: "user_control",
+        state: err.state,
+      });
+    }
+    return failure(action, err);
+  }
+}
+
 export const browserOpenTool = tool(
   async ({ url, allowLocalhost }, config) => {
     if (!isPluginEnabled("browser")) return disabled();
-    try {
-      return finalize("open", await openBrowser(sessionIdFrom(config), url, Boolean(allowLocalhost)));
-    } catch (err) {
-      return failure("open", err);
-    }
+    return withAgentControl("open", config, (sessionId) => openBrowser(sessionId, url, Boolean(allowLocalhost)));
   },
   {
     name: "browser_open",
@@ -89,11 +145,7 @@ export const browserOpenTool = tool(
 export const browserSnapshotTool = tool(
   async (_input, config) => {
     if (!isPluginEnabled("browser")) return disabled();
-    try {
-      return finalize("snapshot", await snapshotBrowser(sessionIdFrom(config)));
-    } catch (err) {
-      return failure("snapshot", err);
-    }
+    return withAgentControl("snapshot", config, (sessionId) => snapshotBrowser(sessionId));
   },
   {
     name: "browser_snapshot",
@@ -107,11 +159,7 @@ export const browserSnapshotTool = tool(
 export const browserNavigateTool = tool(
   async ({ action }, config) => {
     if (!isPluginEnabled("browser")) return disabled();
-    try {
-      return finalize(action, await navigateBrowser(sessionIdFrom(config), action));
-    } catch (err) {
-      return failure(action, err);
-    }
+    return withAgentControl(action, config, (sessionId) => navigateBrowser(sessionId, action));
   },
   {
     name: "browser_navigate",
@@ -125,11 +173,7 @@ export const browserNavigateTool = tool(
 export const browserScrollTool = tool(
   async ({ direction, amount }, config) => {
     if (!isPluginEnabled("browser")) return disabled();
-    try {
-      return finalize("scroll", await scrollBrowser(sessionIdFrom(config), direction, amount));
-    } catch (err) {
-      return failure("scroll", err);
-    }
+    return withAgentControl("scroll", config, (sessionId) => scrollBrowser(sessionId, direction, amount));
   },
   {
     name: "browser_scroll",
@@ -144,11 +188,7 @@ export const browserScrollTool = tool(
 export const browserActTool = tool(
   async ({ action, ref, text, key, value, submit }, config) => {
     if (!isPluginEnabled("browser")) return disabled();
-    try {
-      return finalize(action, await actOnBrowser(sessionIdFrom(config), action, { ref, text, key, value, submit }));
-    } catch (err) {
-      return failure(action, err);
-    }
+    return withAgentControl(action, config, (sessionId) => actOnBrowser(sessionId, action, { ref, text, key, value, submit }));
   },
   {
     name: "browser_act",

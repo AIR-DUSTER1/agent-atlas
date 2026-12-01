@@ -132,10 +132,20 @@ test("求职采集实时画面：dock 支持 job 源且不抢占 Browser Use 会
   // frameId=0 时服务端还没有任何帧，连 src 都不能设（v=0 必然 404，实测）
   assert.match(dock, /frameChanged && hasFrame \? \{ screenshotSrc/);
   assert.match(dock, /lastJobFrameId = -1;/, "重开面板强制拉一帧新画面");
-  // Vue 端 screenReady 重置必须跟随 src 变化，不能跟着快照推送走（状态文本
-  // 变化时 img 不触发 load，无条件重置会把画面隐藏且不再恢复）。
+  // 换图时旧画面必须保持可见：新图先离屏预加载，成功后才原子替换，
+  // 只有 src 清空才收起画面（否则每次换帧都有一帧空白 —— 真实闪烁/抽动根因）。
+  // 右侧画面与设置页登录窗口共用同一个组合式函数，禁止各自手写一份（会漂移）。
   const dockVue = await readClientFiles(["views/browser/browser-dock-vue.vue"]);
-  assert.match(dockVue, /watch\(screenshotSrc, \(\) => \{ screenReady\.value = false; \}\)/);
+  const preloaded = await readClientFiles(["modules/preloaded-image.ts"]);
+  const jobPanel = await readClientFiles(["views/job/job-panel-vue.vue"]);
+  assert.match(dockVue, /usePreloadedImage\(screenshotSrc\)/);
+  assert.match(preloaded, /watch\(src, async \(next\) => \{[\s\S]*if \(!next\) \{[\s\S]*displayedSrc\.value = "";[\s\S]*ready\.value = false;/);
+  assert.match(preloaded, /if \(!loaded\) \{[\s\S]*if \(!displayedSrc\.value\) ready\.value = false;/);
+  assert.match(preloaded, /displayedSrc\.value = next;\s*ready\.value = true;/);
+  assert.match(preloaded, /\}, \{ immediate: true \}\);/, "挂载时已有地址也必须预加载，否则首帧永远不出现");
+  // 登录窗口抽动根因：<img :src> 直接绑 frameId 地址，换 src 先清空再加载
+  assert.match(jobPanel, /usePreloadedImage\(loginShotTarget\)/);
+  assert.doesNotMatch(jobPanel, /:src="loginShotTarget"/);
   assert.doesNotMatch(dockVue, /store\.apply\(window\.__agentatlasBrowserDock \?\? null\);\s*screenReady\.value = false/);
   // chat 流收到 job_progress 必须驱动画面打开
   assert.match(events, /case "job_progress":[\s\S]*notifyJobLiveProgress/);
@@ -164,7 +174,8 @@ test("地址栏可手动导航：点击编辑 + 双源端点 + 服务端 SSRF �
 
   const browserUseRoute = await readFile(new URL("../../src/server/routes/browser-use.ts", import.meta.url), "utf8");
   assert.match(browserUseRoute, /handleBrowserNavigate/);
-  assert.match(browserUseRoute, /await openBrowser\(rawSessionId, url, false\)/, "复用 browser_open 同路径：会话不存在则创建，URL 过防线并计审计");
+  assert.match(browserUseRoute, /assertUserBrowserControl\(rawSessionId\)/, "手动导航必须先取得用户控制权");
+  assert.match(browserUseRoute, /await openBrowser\(rawSessionId, url, false, "user"\)/, "复用 browser_open 同路径，并明确以用户身份导航");
 });
 test("消息流有回到底部按钮与未读累计", async () => {
   const source = await readClientSource();

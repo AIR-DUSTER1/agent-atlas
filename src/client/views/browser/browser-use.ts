@@ -14,10 +14,14 @@ import { ApiError, api } from "../../core/api.js";
 import { $ } from "../../core/dom.js";
 import { state } from "../../core/state.js";
 import { toast } from "../../ui/toast.js";
-import type { BrowserDockSnapshot, BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
+import type {
+  BrowserControlMode, BrowserDockSnapshot, BrowserDockUserInput, BrowserInteractionAck,
+  BrowserInteractionRequest,
+} from "../../stores/browser/browser-dock.js";
 import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
-const POLL_INTERVAL_MS = 1_200;
+const POLL_INTERVAL_IDLE_MS = 1_200;
+const POLL_INTERVAL_INTERACTIVE_MS = 500;
 /** 手动打开浏览器的默认首页：之后由用户在地址栏自行跳转（服务端仍过 SSRF 防线）。 */
 const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 
@@ -29,7 +33,7 @@ const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 const browserDockByChat = new Map<string, string>();
 /** 发起过求职采集/登录的聊天会话；job 源同一时间只有一个服务端 live。 */
 const jobDockByChat = new Set<string>();
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 /** 当前可见画面的 Browser Use threadId；null 表示没有可见浏览器。 */
 let dockSessionId: string | null = null;
 /** 当前可见画面所属的聊天会话 UUID，用于跨会话防御。 */
@@ -39,6 +43,10 @@ let lastUpdatedAt = 0;
 let dockGeneration = 0;
 /** 按目标 key 防重入，不同会话/不同来源的轮询可以并行。 */
 const inFlightPolls = new Set<string>();
+/** 每个 Browser Use 会话的下一条 interaction sequence；只在服务端 ack 后推进。 */
+const interactionSequences = new Map<string, number>();
+/** 同会话人工交互严格串行，避免 down/move/up 或键盘文本乱序。 */
+const interactionChains = new Map<string, Promise<unknown>>();
 /** 上一次发布的快照：同会话的字段增量合并，字段未变就不推送。 */
 let lastSnapshot: BrowserDockSnapshot | null = null;
 
@@ -75,6 +83,9 @@ function publish(partial: Partial<BrowserDockSnapshot> & { visible: boolean }): 
     meta: "会话隔离 · 空闲 10 分钟自动关闭",
     screenshotSrc: "",
     interactive: false,
+    controlMode: "agent",
+    controlChangedAt: 0,
+    controlSwitchVisible: false,
     emptyAction: false,
     emptyVisible: true,
     emptyTitle: "等待 Agent 打开网页",
@@ -120,29 +131,67 @@ function hideDockShell(): void {
 }
 
 function stopPolling(): void {
-  if (pollTimer) clearInterval(pollTimer);
+  if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
 }
 
 function startPolling(): void {
   stopPolling();
-  pollTimer = setInterval(() => { void refreshBrowserDock(); }, POLL_INTERVAL_MS);
+  const tick = async (): Promise<void> => {
+    await refreshBrowserDock();
+    if (!lastSnapshot?.visible) return;
+    const delay = lastSnapshot.controlMode === "user" || lastSnapshot.interactionProtocol === 1
+      ? POLL_INTERVAL_INTERACTIVE_MS
+      : POLL_INTERVAL_IDLE_MS;
+    pollTimer = setTimeout(() => { void tick(); }, delay);
+  };
+  void tick();
 }
 
 function applyPageState(page: BrowserPageState): void {
-  const shotChanged = page.updatedAt !== lastUpdatedAt;
-  if (shotChanged) lastUpdatedAt = page.updatedAt;
+  const screenshotVersion = page.screenshotUpdatedAt ?? page.updatedAt;
+  const shotChanged = screenshotVersion !== lastUpdatedAt;
+  if (shotChanged) lastUpdatedAt = screenshotVersion;
+  interactionSequences.set(
+    page.sessionId,
+    Math.max(interactionSequences.get(page.sessionId) ?? 0, page.lastSequence ?? 0),
+  );
+  const focusHint = page.activeElement?.editable
+    ? page.activeElement.labelHint
+      ? `可直接输入：${page.activeElement.labelHint}`
+      : "可直接输入"
+    : "";
   publish({
     visible: true,
     title: page.title || page.url || "未命名页面",
     url: page.url || "about:blank",
-    meta: `更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`,
-    stateText: page.error ? "页面异常" : page.busy ? "AI 操作中" : "实时连接",
+    // 底栏只在截图真正换帧时刷新时间戳；纯指针/键盘交互不改动这里，
+    // 否则每次操作都会让底栏文字重排，和画面换帧叠在一起像整块在闪。
+    ...(shotChanged
+      ? { meta: `更新于 ${new Date(screenshotVersion).toLocaleTimeString()} · 会话隔离` }
+      : {}),
+    stateText: page.error
+      ? "页面异常"
+      : page.controlMode === "user"
+        // 租约到期会在 user/idle 间切换，胶囊文案跟着跳会被读成闪烁；固定一种说法。
+        ? "用户操作"
+        : page.busy ? "AI 操作中" : "AI 控制",
+    // 用户操作期间不再用 busy 色标：每轮交互都让胶囊变色会被读成“在闪”。
     stateTone: page.error ? "" : page.busy ? "busy" : "live",
     interactive: true,
+    viewport: page.viewport,
+    controlMode: page.controlMode,
+    controlChangedAt: page.controlChangedAt,
+    interactionProtocol: page.interactionProtocol ?? 0,
+    interactionOwner: page.interactionOwner ?? (page.controlMode === "agent" ? "agent" : "idle"),
+    safeCursor: page.safeCursor ?? "default",
+    activeElement: page.activeElement ?? null,
+    manualLeaseUntil: page.manualLeaseUntil ?? null,
+    lastSequence: page.lastSequence ?? 0,
+    controlSwitchVisible: true,
     emptyVisible: Boolean(page.error),
     ...(shotChanged
-      ? { screenshotSrc: `/api/browser/sessions/${encodeURIComponent(page.sessionId)}/screenshot?v=${page.updatedAt}` }
+      ? { screenshotSrc: `/api/browser/sessions/${encodeURIComponent(page.sessionId)}/screenshot?v=${screenshotVersion}` }
       : {}),
     ...(page.error
       ? { emptyTitle: page.error, emptyDetail: "请让 Agent 重新打开或刷新页面" }
@@ -175,6 +224,9 @@ function applyJobView(view: JobLiveView): void {
     // 求职登录/采集画面也开放手动操作：无头容器里用户只能通过这里填验证码、
     // 完成站点安全验证（登录页本身由设置弹窗内的登录窗口承载）。
     interactive: true,
+    controlMode: "user",
+    controlChangedAt: 0,
+    controlSwitchVisible: false,
     ...(frameChanged && hasFrame ? { screenshotSrc: `/api/job/browser/screenshot?v=${view.frameId}` } : {}),
     emptyVisible: !hasFrame,
     ...(hasFrame
@@ -301,6 +353,9 @@ export function openBrowserDock(sessionId: string, ownerSessionId: string | null
     stateText: "连接中",
     stateTone: "busy",
     screenshotSrc: "",
+    controlMode: "agent",
+    controlChangedAt: 0,
+    controlSwitchVisible: true,
     emptyVisible: true,
     emptyTitle: "等待 Agent 打开网页",
     emptyDetail: "浏览器画面会在这里实时更新",
@@ -344,6 +399,9 @@ export function openJobBrowserDock(ownerSessionId: string | null = state.current
     stateText: "连接采集画面",
     stateTone: "busy",
     screenshotSrc: "",
+    controlMode: "user",
+    controlChangedAt: 0,
+    controlSwitchVisible: false,
     emptyVisible: true,
     emptyTitle: "等待采集画面",
     emptyDetail: "采集浏览器启动后（登录预检 → 逐平台采集）画面会在这里实时更新",
@@ -392,6 +450,10 @@ function closeDockSession(): void {
   if (owner) {
     browserDockByChat.delete(owner);
     jobDockByChat.delete(owner);
+  }
+  if (sessionId) {
+    interactionSequences.delete(sessionId);
+    interactionChains.delete(sessionId);
   }
   hideDockShell();
   // job 源没有服务端会话要清理：采集还在后台继续，画面只是观察窗口。
@@ -451,6 +513,10 @@ async function navigateDock(rawUrl: string): Promise<void> {
  */
 async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
   try {
+    if (!jobMode && lastSnapshot?.controlMode !== "user") {
+      toast("浏览器当前由 AI 控制，请先把右侧开关切换为「用户操作」", "error");
+      return false;
+    }
     if (jobMode) {
       await api("/api/job/browser/operate", {
         method: "POST",
@@ -474,12 +540,86 @@ async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
   }
 }
 
+interface BrowserInteractionApiResult extends BrowserInteractionAck {
+  state: BrowserPageState;
+}
+
+/**
+ * Browser Use 新批量交互通道。
+ * sequence 只在服务端 ack 后推进；网络结果未知时下一次重试会复用同一序号，
+ * 服务端以幂等 ack 消除“已执行但响应丢失”造成的重复输入。
+ */
+async function interactDock(request: BrowserInteractionRequest): Promise<BrowserInteractionAck | null> {
+  if (jobMode || !dockSessionId || request.sessionId !== dockSessionId || lastSnapshot?.controlMode !== "user") return null;
+  const sessionId = request.sessionId;
+  const previous = interactionChains.get(sessionId) ?? Promise.resolve();
+  const run = previous.then(async (): Promise<BrowserInteractionAck | null> => {
+    if (dockSessionId !== sessionId || lastSnapshot?.controlMode !== "user") return null;
+    let sequence = (interactionSequences.get(sessionId) ?? 0) + 1;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const result = await api<BrowserInteractionApiResult>(
+          `/api/browser/sessions/${encodeURIComponent(sessionId)}/operate`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "interaction",
+              sequence,
+              capture: request.capture ?? "none",
+              events: request.events,
+            }),
+          },
+        );
+        interactionSequences.set(sessionId, result.ackSequence);
+        applyPageState(result.state);
+        return result;
+      } catch (err) {
+        lastError = err;
+        // 409 表示服务端序号领先或本批过期：同步最新 state 后换下一个序号重试。
+        if (err instanceof ApiError && err.status === 409) {
+          await refreshBrowserDock();
+          sequence = (interactionSequences.get(sessionId) ?? 0) + 1;
+          continue;
+        }
+        // 400 是确定性参数错误，不重试；429/网络波动重试同一序号即可拿到幂等 ack。
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) break;
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
+      }
+    }
+    // 输入正文不进入错误文案或 toast；只显示服务端给的动作级原因。
+    const message = lastError instanceof ApiError ? lastError.message : "浏览器输入暂时失败，请重试";
+    toast(`浏览器操作失败：${message}`, "error");
+    void refreshBrowserDock();
+    return null;
+  });
+  interactionChains.set(sessionId, run.then(() => undefined, () => undefined));
+  return run;
+}
+
 /**
  * 右上角浏览器侧边栏的「打开浏览器」：不经过 Agent，直接为当前会话打开 Browser Use 画面。
  * - 已有绑定：只恢复画面，绝不把用户正在看的页面导航走；
  * - 服务端 ensure：会话存在只刷新画面，不存在才建并打开默认首页；
  * - 地址栏之后可继续手动跳转（仍走 SSRF 防线）。
  */
+async function setDockControl(mode: BrowserControlMode): Promise<boolean> {
+  if (jobMode || !dockSessionId) return false;
+  try {
+    await api("/api/browser/sessions/" + encodeURIComponent(dockSessionId) + "/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+    await refreshBrowserDock();
+    return true;
+  } catch (err) {
+    toast("切换浏览器控制权失败：" + (err instanceof Error ? err.message : String(err)), "error");
+    return false;
+  }
+}
+
 async function openManualBrowser(): Promise<void> {
   const owner = normalizeChatSessionId(state.currentId);
   if (!owner) {
@@ -531,6 +671,9 @@ function showBrowserChooser(): void {
     meta: "侧边栏 · 可手动操作，也可由 Agent 接管",
     screenshotSrc: "",
     interactive: false,
+    controlMode: "agent",
+    controlChangedAt: 0,
+    controlSwitchVisible: false,
     emptyVisible: true,
     emptyTitle: "打开一个浏览器",
     emptyDetail: "在右侧画面里手动访问网页、登录，或等 Agent 调用 Browser Use",
@@ -559,6 +702,8 @@ export function bindBrowserDock(): void {
     close: closeDockSession,
     navigate: (url: string) => { void navigateDock(url).catch(() => {}); },
     operate: operateDock,
+    interact: interactDock,
+    setControl: setDockControl,
     open: () => { void openManualBrowser(); },
   };
   $("browser-sidebar-btn")?.addEventListener("click", () => toggleBrowserSidebar());

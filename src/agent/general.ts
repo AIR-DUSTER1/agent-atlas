@@ -44,6 +44,7 @@ const SYSTEM_PROMPT = [
   "- 用户问及项目文档、需求/设计说明、团队资料等知识库内容时，调用 retrieve_docs 检索（外部 RAG 服务，只读）；片段带来源与分数，回答请标注来源，检索不到就如实说明",
   "- 需要读某个网页/在线文档/报错页面时调用 browser_fetch（只读，直接执行）；它只拿静态 HTML 正文，读不到纯 JS 渲染的页面 —— 那种情况如实说明，不要编造页面内容",
   "- 需要真实登录、操作网页表单、点击页面或读取 JS 渲染结果时使用 Browser Use：先 browser_open，再 browser_snapshot；browser_act 只能使用最新 snapshot 返回的 ref，点击/输入/按键/选择会请求人工审批",
+  "- Browser Use 的 state.controlMode 表示控制权：user 时不要调用 browser_* 与用户抢焦点，先完成不依赖浏览器的工具/分析；若工具返回 browserSkipped，最终结论必须写明已完成结果、跳过动作和原因，不要把它说成已完成",
   "- read_file / list_dir / grep_search 直接执行；terminal 和 write_file 是高风险操作，系统会在你调用后自动请求用户确认，你无需额外追问",
   "- 用户附加了文件时，基于附件内容回答（在消息中以「--- 附件 N: 名 ---」标注）",
   "- 电脑控制：先 computer_screenshot 看屏幕并确认坐标，再 click/type/key/scroll 操作；这些动作是高风险操作",

@@ -109,15 +109,30 @@ export function getJobLiveState(): JobLiveState | null {
   return live ? { ...live } : null;
 }
 
-/** 新帧吸收：内容哈希与上一帧相同则 frameId 不变（前端不换 src → 不闪）。
- *  JPEG 对同一像素内容的编码是确定的，页面静止时哈希稳定一致。 */
-export function absorbJobFrame(frame: Buffer): number {
+/**
+ * 两次 frameId 推进之间的最小间隔。
+ * 登录页常带背景动画 / 二维码刷新 / 光标闪烁，逐像素哈希每轮都不同；若每次轮询
+ * 都推进 frameId，前端就要每 500ms–1.2s 换一次整张图，看起来就是画面一直在抽动。
+ * 节流后动画页最多 ~1.3s 换一帧；真实交互（输入、跳转）在下一个窗口必然推进。
+ */
+const MIN_FRAME_INTERVAL_MS = 800;
+let lastFrameAdvancedAt = 0;
+
+/**
+ * 新帧吸收：内容哈希与上一帧相同则 frameId 不变（前端不换 src → 不闪）；
+ * 哈希变了但距上次推进不足 MIN_FRAME_INTERVAL_MS 时也暂不推进（动画页节流）。
+ * lastFrame 始终跟到最新字节，/screenshot 拿到的永远是最新画面。
+ * JPEG 对同一像素内容的编码是确定的，页面静止时哈希稳定一致。
+ */
+export function absorbJobFrame(frame: Buffer, now = Date.now()): number {
   const hash = createHash("md5").update(frame).digest("hex");
-  if (hash !== lastFrameHash) {
-    lastFrameHash = hash;
-    lastFrame = frame;
-    frameId += 1;
-  }
+  if (hash === lastFrameHash) return frameId;
+  lastFrame = frame;
+  // 首帧必须立刻可见，否则登录窗口要空等一个节流窗口才出图。
+  if (frameId > 0 && now - lastFrameAdvancedAt < MIN_FRAME_INTERVAL_MS) return frameId;
+  lastFrameHash = hash;
+  lastFrameAdvancedAt = now;
+  frameId += 1;
   return frameId;
 }
 
@@ -180,6 +195,7 @@ export function resetJobLiveForTest(): void {
   lastFrame = null;
   lastFrameHash = null;
   frameId = 0;
+  lastFrameAdvancedAt = 0;
   liveThreadId = null;
   progressQueues.clear();
 }

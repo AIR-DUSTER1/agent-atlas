@@ -20,7 +20,7 @@ import { generalProfile } from "../../src/agent/general.js";
 import { estateProfile } from "../../src/agent/estate.js";
 import { calculator } from "../../src/tools.js";
 import { AGENT_RECURSION_LIMIT } from "../../src/config.js";
-import { latestTurnToolBlocker } from "../../src/agent/turn-stop.js";
+import { latestBrowserControlSkip, latestTurnToolBlocker } from "../../src/agent/turn-stop.js";
 import { createReviewNode } from "../../src/agent/workflow/nodes/review.js";
 import { CONTINUOUS_REVIEW_PROMPT, REVIEW_PROMPT } from "../../src/agent/workflow/prompts.js";
 import type { WorkflowRuntime } from "../../src/agent/workflow/runtime.js";
@@ -611,6 +611,38 @@ test("需要用户处理的工具判定：登录/配置阻塞命中，普通失�
     name: "job_query",
   });
   assert.equal(latestTurnToolBlocker([human, ai, other]), null);
+});
+
+test("浏览器控制权跳过：最新结果阻塞反思，后续成功结果可解除", () => {
+  const human = new HumanMessage("打开浏览器查登录页");
+  const ai = new AIMessage({
+    content: "",
+    tool_calls: [{ name: "browser_snapshot", args: {}, id: "b1", type: "tool_call" }],
+  });
+  const skipped = new ToolMessage({
+    content: JSON.stringify({
+      ok: false,
+      browserSkipped: true,
+      skipReason: "用户正在操作浏览器，AI 已等待 3 次仍未获得控制权",
+    }),
+    tool_call_id: "b1",
+    name: "browser_snapshot",
+  });
+  assert.deepEqual(latestBrowserControlSkip([human, ai, skipped]), {
+    tool: "browser_snapshot",
+    reason: "用户正在操作浏览器，AI 已等待 3 次仍未获得控制权",
+  });
+  assert.deepEqual(latestTurnToolBlocker([human, ai, skipped]), {
+    kind: "human-control",
+    tool: "browser_snapshot",
+    reason: "用户正在操作浏览器，AI 已等待 3 次仍未获得控制权",
+  });
+  const success = new ToolMessage({
+    content: JSON.stringify({ ok: true }),
+    tool_call_id: "b1",
+    name: "browser_snapshot",
+  });
+  assert.equal(latestBrowserControlSkip([human, ai, skipped, success]), null);
 });
 
 test("house_search 返回登录失效时立即收尾，不再回炉", async () => {

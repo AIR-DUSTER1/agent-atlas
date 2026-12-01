@@ -22,11 +22,13 @@ import { updateContextBar } from "../views/chat/composer-bar.js";
 import { renderSessions, scheduleRunningCheck } from "../views/app/sessions.js";
 import { clearWorkflowPlan, renderWorkflowPlan } from "../views/chat/workflow-plan.js";
 import { showChatState } from "../views/app/navigation.js";
-import { mountTyping } from "../render/parts.js";
+import { mountPart, mountTyping } from "../render/parts.js";
 import { consumeSSE, handleEvent } from "./events.js";
 import { toast } from "../ui/toast.js";
 import { parseGoalCommand } from "../modules/goal.js";
 import { loginGuidanceForTool } from "../modules/auth-guidance.js";
+import { ensureBrowserControlSkipPart } from "../modules/browser-control-guidance.js";
+import { refreshConclusionMedia } from "../render/conclusion-media.js";
 import { projectIdForNewSession } from "../modules/project-view.js";
 import { exitGoalMode } from "../composer/goal.js";
 import type { AssistantBlock, ChatBlock, PendingFile, Session, SessionKind, SessionStreamState } from "../modules/types.js";
@@ -231,6 +233,13 @@ async function streamTurn(
 
 /** 流已结束却只有工具/思考时补一条可读结果，避免界面永久停在光标或空白。 */
 function ensureVisibleResult(ablock: AssistantBlock, sid: string): void {
+  // 控制权跳过是工具结果确定的事实，不能依赖模型是否记得写进正文。
+  const skipPart = ensureBrowserControlSkipPart(ablock.parts);
+  if (skipPart) {
+    mountPart(ablock, skipPart, sid);
+    refreshConclusionMedia(ablock);
+    saveLocal();
+  }
   const visible = ablock.parts.some((part) =>
     (part.p === "text" && Boolean(part.text.trim()))
     || part.p === "approval"

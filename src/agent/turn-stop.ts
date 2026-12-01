@@ -77,8 +77,9 @@ export function toolCanStopAgent(name: unknown): boolean {
  * 「任务未完成」反复回炉。
  */
 export interface ToolUserActionBlocker {
-  kind: "login" | "config" | "wait";
+  kind: "login" | "config" | "wait" | "human-control";
   tool: string;
+  reason?: string;
 }
 
 /**
@@ -86,6 +87,45 @@ export interface ToolUserActionBlocker {
  * 登录态失效、数据目录不可写、服务限流冷却都不是换措辞能解决的。
  */
 const BLOCKER_TOOL_ALLOWLIST = new Set<string>([...ESTATE_STOP_TOOLS, "job_collect"]);
+
+/** 控制权跳过是浏览器工具专用结果；只认最新一次浏览器工具，避免成功后仍误报。 */
+export interface BrowserControlSkip {
+  tool: string;
+  reason: string;
+}
+
+export function latestBrowserControlSkip(messages: readonly BaseMessage[]): BrowserControlSkip | null {
+  let turnStart = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.getType() === "human") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  for (let index = messages.length - 1; index >= turnStart; index -= 1) {
+    const message = messages[index];
+    if (!message || message.getType() !== "tool") continue;
+    const name = (message as { name?: unknown }).name;
+    if (typeof name !== "string" || !name.startsWith("browser_")) continue;
+    const text = messageText(message.content).trim();
+    if (!text.startsWith("{") || !text.endsWith("}")) return null;
+    try {
+      const payload = JSON.parse(text) as Record<string, unknown>;
+      if (payload.browserSkipped !== true) return null;
+      return {
+        tool: name,
+        reason: typeof payload.skipReason === "string" && payload.skipReason.trim()
+          ? payload.skipReason.trim()
+          : typeof payload.error === "string" && payload.error.trim()
+            ? payload.error.trim()
+            : "用户正在操作浏览器，AI 未获得控制权",
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 /**
  * 本轮（最后一条 HumanMessage 之后）是否已有工具结果明确要求用户先处理。
@@ -96,6 +136,8 @@ const BLOCKER_TOOL_ALLOWLIST = new Set<string>([...ESTATE_STOP_TOOLS, "job_colle
  * 都属于「人没处理 / 时间没到之前模型无能为力」。
  */
 export function latestTurnToolBlocker(messages: readonly BaseMessage[]): ToolUserActionBlocker | null {
+  const browserSkip = latestBrowserControlSkip(messages);
+  if (browserSkip) return { kind: "human-control", tool: browserSkip.tool, reason: browserSkip.reason };
   let turnStart = 0;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index]?.getType() === "human") {

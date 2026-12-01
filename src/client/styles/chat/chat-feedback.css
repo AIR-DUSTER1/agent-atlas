@@ -140,7 +140,7 @@
 .scroll-bottom-btn {
   position: absolute;
   z-index: 35;
-  right: 28px;
+  right: clamp(16px, 2vw, 28px);
   bottom: 178px;
   display: inline-flex;
   align-items: center;

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseMessage } from "@langchain/core/messages";
-import { AIMessage, HumanMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
@@ -22,7 +22,10 @@ import {
   WORKFLOW_PLAN_TOOL_NAME,
 } from "../../src/workflow-plan.js";
 import { createWorkflowGraph, parseRequirementAnalysis, type WorkflowChatModel } from "../../src/agent/workflow.js";
+import { createPlanProgressNode } from "../../src/agent/workflow/nodes/plan-progress.js";
 import type { AgentProfile } from "../../src/agent/profile.js";
+import type { WorkflowRuntime } from "../../src/agent/workflow/runtime.js";
+import type { WorkflowStateType } from "../../src/agent/workflow/state.js";
 
 const testProfile: AgentProfile = {
   id: "general",
@@ -196,6 +199,34 @@ class PlanLeavesActiveStepModel extends BaseChatModel {
     return { generations: [{ text: "", message }] };
   }
 }
+
+test("浏览器控制权跳过会把当前流程步骤标为 skipped 并记录原因", async () => {
+  const draft = normalizeWorkflowPlanDraft({
+    goal: "登录后查询页面",
+    steps: [{ title: "打开浏览器" }, { title: "汇总结果" }],
+  });
+  assert.ok(draft);
+  const plan = createWorkflowPlanFromDraft(draft, 1_000, "browser-skip-plan");
+  assert.ok(plan);
+  const node = createPlanProgressNode({ planningEnabled: true } as WorkflowRuntime);
+  const result = await node({
+    messages: [
+      new HumanMessage("打开浏览器并汇总"),
+      new AIMessage({
+        content: "",
+        tool_calls: [{ name: "browser_snapshot", args: {}, id: "b-skip", type: "tool_call" }],
+      }),
+      new ToolMessage({
+        content: JSON.stringify({ browserSkipped: true, skipReason: "用户正在操作浏览器，AI 已等待 3 次仍未获得控制权" }),
+        tool_call_id: "b-skip",
+        name: "browser_snapshot",
+      }),
+    ],
+    workflowPlan: plan,
+  } as unknown as WorkflowStateType);
+  assert.equal(result.workflowPlan?.steps[0]?.status, "skipped");
+  assert.match(result.workflowPlan?.steps[0]?.note || "", /控制权在用户手中/);
+});
 
 test("LangGraph：反思已通过时自动收口遗留的 in_progress 步骤", async () => {
   const analyst = new FakeListChatModel({
