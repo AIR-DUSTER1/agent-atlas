@@ -69,14 +69,34 @@ test("帧去重：内容相同 frameId 不动（前端不换 src 不闪），变
   resetJobLiveForTest();
   const frameA = Buffer.from("jpeg-frame-A");
   const frameB = Buffer.from("jpeg-frame-B");
+  // 显式推进时钟，避开 800ms 最小帧间隔节流。
+  let now = 10_000;
+  const at = () => (now += 1_000);
 
   assert.equal(getJobLiveScreenshot(), null, "无任何帧时返回 null（端点回 404）");
 
-  assert.equal(absorbJobFrame(frameA), 1);
-  assert.equal(absorbJobFrame(frameA), 1, "同内容重复吸收不得推进帧号 —— 否则画面每秒重载闪烁");
-  assert.equal(absorbJobFrame(frameB), 2);
-  assert.equal(absorbJobFrame(frameA), 3, "内容回退到旧画面也是一次真实变化");
+  assert.equal(absorbJobFrame(frameA, at()), 1, "首帧必须立刻可见，不受节流影响");
+  assert.equal(absorbJobFrame(frameA, at()), 1, "同内容重复吸收不得推进帧号 —— 否则画面每秒重载闪烁");
+  assert.equal(absorbJobFrame(frameB, at()), 2);
+  assert.equal(absorbJobFrame(frameA, at()), 3, "内容回退到旧画面也是一次真实变化");
   assert.ok(getJobLiveScreenshot()?.equals(frameA), "截图端点服务的是最新缓存帧");
+});
+
+test("动画页节流：帧内容每轮都变时 frameId 至少间隔 800ms 才推进，最新字节仍可取到", () => {
+  resetJobLiveForTest();
+  // 智联登录页实测：背景动画 / 二维码刷新会让逐像素哈希每轮不同，不节流就是
+  // 每个 500ms–1.2s 轮询都换一整张图 —— 用户看到的「一直在抽动」。
+  let now = 50_000;
+  const frame = (i: number) => Buffer.from(`anim-frame-${i}`);
+
+  assert.equal(absorbJobFrame(frame(0), now), 1, "首帧立刻推进");
+  assert.equal(absorbJobFrame(frame(1), now + 200), 1, "200ms 内变化被节流：frameId 不动，前端不换图");
+  assert.equal(absorbJobFrame(frame(2), now + 500), 1, "仍在节流窗口内");
+  assert.ok(getJobLiveScreenshot()?.equals(frame(2)), "节流期间 /screenshot 仍返回最新字节，不是旧帧");
+  assert.equal(absorbJobFrame(frame(3), now + 900), 2, "超过 800ms 后下一次变化推进帧号");
+  assert.equal(absorbJobFrame(frame(3), now + 1_000), 2, "同内容不重复推进");
+  // 变化后又回到上一帧已推进过的内容：哈希等于 lastFrameHash，不推进（瞬态被吞掉是可接受的）。
+  assert.equal(absorbJobFrame(frame(2), now + 5_000), 3, "与已推进的 frame(3) 不同即算真实变化");
 });
 
 test("采集启动链路的超时与进度契约（防挂死/防空白画面）", async () => {

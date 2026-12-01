@@ -23,6 +23,7 @@ import { useLiveBrowserPointer } from "../../modules/live-browser-pointer.js";
 import { useLiveBrowserKeyboard } from "../../modules/live-browser-keyboard.js";
 import { safeBrowserCursor } from "../../modules/remote-cursor.js";
 import { remoteCaretPlacement } from "../../modules/remote-caret.js";
+import { usePreloadedImage } from "../../modules/preloaded-image.js";
 
 const store = useBrowserDockStore();
 /**
@@ -30,9 +31,6 @@ const store = useBrowserDockStore();
  * 换 src 时不再先清掉 ready，否则旧图会先消失、留下一帧空白（真实闪烁根因）。
  */
 const screenReady = ref(false);
-/** 预加载完成后才把主 img 的 src 换过去，旧画面在新图就绪前一直可见。 */
-const displayedScreenshotSrc = ref("");
-let preloadToken = 0;
 const controlBusy = ref(false);
 const screenElement = ref<HTMLImageElement | null>(null);
 const screenWrap = ref<HTMLDivElement | null>(null);
@@ -81,36 +79,22 @@ const screenshotSrc = computed(() => snapshot.value?.screenshotSrc ?? "");
 /**
  * 截图地址变化时先在离屏 Image 里拉新图，加载成功后再替换主 img。
  * 这样主 img 永远只在「旧图」与「新图」之间原子切换，不会经过空白中间态。
+ * 与求职登录窗口共用同一套组合式函数，避免两边各自实现后行为漂移。
  */
-watch(screenshotSrc, async (next) => {
-  const token = ++preloadToken;
-  if (!next) {
-    displayedScreenshotSrc.value = "";
-    screenReady.value = false;
-    return;
-  }
-  const image = new Image();
-  const loaded = await new Promise<boolean>((resolve) => {
-    image.onload = () => resolve(true);
-    image.onerror = () => resolve(false);
-    image.src = next;
-  });
-  // 期间又来了更新的截图：旧结果直接丢弃，避免回滚到过期画面。
-  if (token !== preloadToken) return;
-  if (!loaded) {
-    // 新图拉取失败时保留旧画面，不清空；网络恢复后下一次轮询会重试。
-    if (!displayedScreenshotSrc.value) screenReady.value = false;
-    return;
-  }
-  displayedScreenshotSrc.value = next;
-  screenReady.value = true;
+const { displayedSrc: displayedScreenshotSrc, ready: preloadedReady } = usePreloadedImage(screenshotSrc);
+// 画面就绪态直接跟随预加载结果：换图期间 ready 保持 true，旧画面不消失；
+// 地址清空（关闭画面）时 composable 把 ready 置回 false。
+watch(preloadedReady, (value) => {
+  screenReady.value = value;
+  if (value) void nextTick(syncScreenBox);
 });
 
+/** 真实 <img> 的 load 事件只用于同步叠加层矩形（caret 定位依赖实际渲染尺寸）。 */
 function onLoad(): void {
-  screenReady.value = true;
   void nextTick(syncScreenBox);
 }
 
+/** 主 img 加载失败（预加载成功后同地址二次请求失败）时兜底收起。 */
 function onError(): void {
   screenReady.value = false;
 }

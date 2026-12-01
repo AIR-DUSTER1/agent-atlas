@@ -225,16 +225,18 @@ describe("Browser Use 画面", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it("截图 load 成功后加上 ready 类（CSS 靠它显示画面）", async () => {
+  it("截图离屏预加载成功后才加 ready 类（CSS 靠它显示画面）", async () => {
+    installImageStub();
     window.__agentatlasBrowserDock = snapshot();
     mountPanel();
-    // 先让初始快照的 src 变化跑完 watch 调度（src 变化会重置 ready），再发 load
     await flushPromises();
     const screen = document.getElementById("browser-dock-screen")!;
+    // 预加载尚未完成：不能提前显示（否则就是先空白再出图）
     expect(screen.classList.contains("ready")).toBe(false);
-    screen.dispatchEvent(new Event("load"));
+    flushLastImage();
     await flushPromises();
     expect(screen.classList.contains("ready")).toBe(true);
+    expect(screen.getAttribute("src")).toContain("/screenshot?v=1");
   });
 
   it("地址栏点击进入编辑，回车只发导航命令意图", async () => {
