@@ -143,7 +143,10 @@ test("Browser Use 右侧浏览器面板可打开、直接操作、跟随会话�
     interactionOwner: controlMode === "agent" ? "agent" : "user",
     safeCursor: "text",
     activeElement: controlMode === "user"
-      ? { tag: "input", role: "", type: "text", labelHint: "搜索", editable: true, hasSelection: false }
+      ? {
+        tag: "input", role: "", type: "text", labelHint: "搜索", editable: true, hasSelection: false,
+        caret: { x: 640, y: 400, height: 20 },
+      }
       : null,
     manualLeaseUntil: controlMode === "user" ? Date.now() + 5_000 : null,
     lastSequence,
@@ -220,6 +223,16 @@ test("Browser Use 右侧浏览器面板可打开、直接操作、跟随会话�
   await page.locator("#browser-dock-control-switch").click();
   await expect(page.locator("#browser-dock-ime")).toHaveCount(1);
   await expect(page.locator("#browser-dock-interaction-status")).toContainText("可直接输入");
+  // 远端聚焦输入框后，截图上必须叠出输入竖线（headless 截图本身不含系统 caret）。
+  // 1×1 测试图被渲染成 3×3（含边框），所以竖线定位按百分比换算后应落在图片内部。
+  const caretBox = await page.locator("#browser-dock-caret").boundingBox();
+  const screenBox = await page.locator("#browser-dock-screen").boundingBox();
+  expect(caretBox).not.toBeNull();
+  expect(screenBox).not.toBeNull();
+  expect(caretBox!.x).toBeGreaterThanOrEqual(screenBox!.x);
+  expect(caretBox!.x).toBeLessThanOrEqual(screenBox!.x + screenBox!.width);
+  expect(caretBox!.y).toBeGreaterThanOrEqual(screenBox!.y);
+  expect(caretBox!.y).toBeLessThanOrEqual(screenBox!.y + screenBox!.height);
   await page.evaluate(() => {
     const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
     const rect = screen.getBoundingClientRect();

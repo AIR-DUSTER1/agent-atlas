@@ -18,6 +18,13 @@ import "../pinia.js";
 export type BrowserControlMode = "agent" | "user";
 export type BrowserInteractionOwner = "agent" | "user" | "idle";
 
+/** 远端输入光标相对视口的像素位置；前端按截图缩放比例叠一根竖线。 */
+export interface BrowserCaretSnapshot {
+  x: number;
+  y: number;
+  height: number;
+}
+
 export interface BrowserFocusSnapshot {
   tag: string;
   role: string;
@@ -25,6 +32,7 @@ export interface BrowserFocusSnapshot {
   labelHint: string;
   editable: boolean;
   hasSelection: boolean;
+  caret?: BrowserCaretSnapshot | null;
 }
 
 export type BrowserInteractionEvent =
@@ -79,6 +87,8 @@ export interface BrowserDockSnapshot {
   screenshotSrc: string;
   /** 是否允许用户手动操作（Browser Use 会话与求职登录/采集画面都支持）。 */
   interactive?: boolean;
+  /** 远端固定视口；caret 叠加层据此把服务端像素坐标换算成百分比。 */
+  viewport?: { width: number; height: number };
   /** 浏览器控制权：AI 操作 / 用户操作。 */
   controlMode?: BrowserControlMode;
   controlChangedAt?: number;

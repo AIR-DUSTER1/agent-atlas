@@ -179,6 +179,7 @@ function applyPageState(page: BrowserPageState): void {
     // 用户操作期间不再用 busy 色标：每轮交互都让胶囊变色会被读成“在闪”。
     stateTone: page.error ? "" : page.busy ? "busy" : "live",
     interactive: true,
+    viewport: page.viewport,
     controlMode: page.controlMode,
     controlChangedAt: page.controlChangedAt,
     interactionProtocol: page.interactionProtocol ?? 0,

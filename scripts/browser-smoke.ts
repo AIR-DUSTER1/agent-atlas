@@ -98,6 +98,18 @@ async function main(): Promise<void> {
     await pageA.waitForTimeout(300);
     const scrollY = await pageA.evaluate(() => window.scrollY || document.documentElement.scrollTop);
     const screenshot = await pageA.screenshot({ type: "png" });
+    // caret 坐标是前端叠加输入竖线的唯一依据：输入框在 (20,80) 300×40，
+    // 已输入「浏览器 smoke」后竖线必须落在框内、位于文字之后，高度约一行。
+    const caret = focus?.caret;
+    const caretInInput = Boolean(
+      caret
+      && caret.x > 20 + 8
+      && caret.x <= 20 + 300 - 2
+      && caret.y >= 80
+      && caret.y < 80 + 40
+      && caret.height >= 12
+      && caret.height <= 40,
+    );
     if (
       title !== "agentatlas-browser-smoke"
       || text !== "浏览器可用"
@@ -105,13 +117,14 @@ async function main(): Promise<void> {
       || linkCursor !== "pointer"
       || inputValue !== "浏览器 smoke"
       || focus?.labelHint !== "冒烟输入框"
+      || !caretInInput
       || !selection
       || scrollY <= 0
       || screenshot.length < 1_000
     ) {
       throw new Error(
         "浏览器交互结果异常：" + JSON.stringify({
-          title, text, inputCursor, linkCursor, inputValue, focus, selection, scrollY, png: screenshot.length,
+          title, text, inputCursor, linkCursor, inputValue, focus, caretInInput, selection, scrollY, png: screenshot.length,
         }),
       );
     }

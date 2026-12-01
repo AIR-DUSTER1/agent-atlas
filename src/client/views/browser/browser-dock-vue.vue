@@ -22,6 +22,7 @@ import { state } from "../../core/state.js";
 import { useLiveBrowserPointer } from "../../modules/live-browser-pointer.js";
 import { useLiveBrowserKeyboard } from "../../modules/live-browser-keyboard.js";
 import { safeBrowserCursor } from "../../modules/remote-cursor.js";
+import { remoteCaretPlacement } from "../../modules/remote-caret.js";
 
 const store = useBrowserDockStore();
 /**
@@ -34,6 +35,28 @@ const displayedScreenshotSrc = ref("");
 let preloadToken = 0;
 const controlBusy = ref(false);
 const screenElement = ref<HTMLImageElement | null>(null);
+const screenWrap = ref<HTMLDivElement | null>(null);
+/** 叠加层相对 wrapper 的像素位置；由 ResizeObserver 同步，避免 object-fit 缩放后错位。 */
+const screenBox = ref({ left: 0, top: 0, width: 0, height: 0 });
+let screenResizeObserver: ResizeObserver | null = null;
+
+/** 读取 img 在 wrapper 内的实际渲染矩形；img 未就绪时清零让叠加层隐藏。 */
+function syncScreenBox(): void {
+  const img = screenElement.value;
+  const wrap = screenWrap.value;
+  if (!img || !wrap || !img.naturalWidth) {
+    screenBox.value = { left: 0, top: 0, width: 0, height: 0 };
+    return;
+  }
+  const imgRect = img.getBoundingClientRect();
+  const wrapRect = wrap.getBoundingClientRect();
+  screenBox.value = {
+    left: imgRect.left - wrapRect.left,
+    top: imgRect.top - wrapRect.top,
+    width: imgRect.width,
+    height: imgRect.height,
+  };
+}
 const imeInput = ref<HTMLTextAreaElement | null>(null);
 const keyboardFocused = ref(false);
 
@@ -85,6 +108,7 @@ watch(screenshotSrc, async (next) => {
 
 function onLoad(): void {
   screenReady.value = true;
+  void nextTick(syncScreenBox);
 }
 
 function onError(): void {
@@ -127,6 +151,26 @@ const controlSwitchVisible = computed(() => visible.value && snapshot.value?.con
 const agentControlled = computed(() => snapshot.value?.controlMode !== "user");
 const bulkInteraction = computed(() => controlSwitchVisible.value && snapshot.value?.interactionProtocol === 1);
 const canvasCursor = computed(() => operable.value ? safeBrowserCursor(snapshot.value?.safeCursor) : "default");
+/**
+ * 远端输入光标：只在用户可操作、画面就绪、且远端聚焦在可编辑元素时显示。
+ * 用百分比定位跟随截图缩放；resize 不需要重算。
+ */
+const caretPlacement = computed(() => {
+  const focus = snapshot.value?.activeElement;
+  if (!operable.value || !screenReady.value || !focus?.editable) return null;
+  return remoteCaretPlacement(focus.caret ?? null, snapshot.value?.viewport);
+});
+/** caret 像素定位 = 图片渲染矩形 + 百分比偏移；宽度为 0（图片未就绪）时不渲染。 */
+const caretStyle = computed(() => {
+  const placement = caretPlacement.value;
+  const box = screenBox.value;
+  if (!placement || box.width <= 0 || box.height <= 0) return null;
+  return {
+    left: `${box.left + (placement.leftPercent / 100) * box.width}px`,
+    top: `${box.top + (placement.topPercent / 100) * box.height}px`,
+    height: `${(placement.heightPercent / 100) * box.height}px`,
+  };
+});
 const focusHint = computed(() => {
   if (!operable.value) return agentControlled.value ? "切换到「用户操作」可接管页面" : "等待页面就绪";
   if (snapshot.value?.activeElement?.editable) {
@@ -229,10 +273,18 @@ const listener = (): void => {
 onMounted(() => {
   store.apply(window.__agentatlasBrowserDock ?? null);
   window.addEventListener("blur", releaseBrowserInput);
+  window.addEventListener("resize", syncScreenBox);
+  if (typeof ResizeObserver !== "undefined" && screenWrap.value) {
+    screenResizeObserver = new ResizeObserver(() => syncScreenBox());
+    screenResizeObserver.observe(screenWrap.value);
+  }
   (window.__agentatlasBrowserDockListeners ??= new Set()).add(listener);
 });
 onUnmounted(() => {
   window.removeEventListener("blur", releaseBrowserInput);
+  window.removeEventListener("resize", syncScreenBox);
+  screenResizeObserver?.disconnect();
+  screenResizeObserver = null;
   window.__agentatlasBrowserDockListeners?.delete(listener);
 });
 </script>
@@ -323,30 +375,41 @@ onUnmounted(() => {
       <Button id="browser-dock-clear" size="small" :disabled="!operable" title="清空页面当前聚焦的输入框" @click="clearField">清空</Button>
     </div>
     <div class="browser-dock-canvas" :class="{ 'keyboard-focused': keyboardFocused }">
-      <img
-        id="browser-dock-screen"
-        ref="screenElement"
-        :class="{ ready: screenReady, dragging: pointer.dragging.value }"
-        :src="displayedScreenshotSrc || undefined"
-        alt="Browser Use 当前页面画面"
-        role="application"
-        tabindex="0"
-        :aria-label="bulkInteraction ? 'Browser Use 页面，可直接点击和键盘输入' : 'Browser Use 当前页面画面'"
-        :style="{ cursor: canvasCursor }"
-        :title="operable
-          ? focusHint
-          : agentControlled ? '当前由 AI 控制；切换为用户操作后可手动点击' : '等待页面就绪'"
-        @load="onLoad"
-        @error="onError"
-        @click="onScreenClick"
-        @wheel.prevent="onScreenWheel"
-        @pointerdown="pointer.onPointerDown"
-        @pointermove="pointer.onPointerMove"
-        @pointerup="pointer.onPointerUp"
-        @pointercancel="pointer.onPointerCancel"
-        @contextmenu.prevent
-        @focus="onScreenFocus"
-      />
+      <div ref="screenWrap" class="browser-dock-screen-wrap">
+        <img
+          id="browser-dock-screen"
+          ref="screenElement"
+          :class="{ ready: screenReady, dragging: pointer.dragging.value }"
+          :src="displayedScreenshotSrc || undefined"
+          alt="Browser Use 当前页面画面"
+          role="application"
+          tabindex="0"
+          :aria-label="bulkInteraction ? 'Browser Use 页面，可直接点击和键盘输入' : 'Browser Use 当前页面画面'"
+          :style="{ cursor: canvasCursor }"
+          :title="operable
+            ? focusHint
+            : agentControlled ? '当前由 AI 控制；切换为用户操作后可手动点击' : '等待页面就绪'"
+          @load="onLoad"
+          @error="onError"
+          @click="onScreenClick"
+          @wheel.prevent="onScreenWheel"
+          @pointerdown="pointer.onPointerDown"
+          @pointermove="pointer.onPointerMove"
+          @pointerup="pointer.onPointerUp"
+          @pointercancel="pointer.onPointerCancel"
+          @contextmenu.prevent
+          @focus="onScreenFocus"
+        />
+        <!-- 远端 caret 叠加：pointer-events:none，不拦截任何鼠标/键盘事件；
+             aria-hidden，读屏用户由 focusHint 得知当前可输入。 -->
+        <span
+          v-if="caretPlacement"
+          id="browser-dock-caret"
+          class="browser-dock-caret"
+          aria-hidden="true"
+          :style="caretStyle ?? undefined"
+        ></span>
+      </div>
       <textarea
         v-if="bulkInteraction"
         id="browser-dock-ime"

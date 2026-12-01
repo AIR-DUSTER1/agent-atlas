@@ -63,6 +63,16 @@ export interface BrowserInteractionBatch {
   events: BrowserInteractionEvent[];
 }
 
+/**
+ * 远端输入光标（caret）相对视口的像素位置；headless 截图不绘制系统 caret，
+ * 前端用这组坐标在截图上叠加一根竖线，让用户看得见“文字会打到哪里”。
+ */
+export interface BrowserCaretRect {
+  x: number;
+  y: number;
+  height: number;
+}
+
 export interface BrowserFocusState {
   tag: string;
   role: string;
@@ -70,6 +80,8 @@ export interface BrowserFocusState {
   labelHint: string;
   editable: boolean;
   hasSelection: boolean;
+  /** 只在可编辑元素聚焦且有插入点时返回；密码框同样返回坐标（不含任何内容）。 */
+  caret: BrowserCaretRect | null;
 }
 
 export type BrowserSafeCursor =

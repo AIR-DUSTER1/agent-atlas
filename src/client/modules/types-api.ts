@@ -413,6 +413,13 @@ export interface BrowserPageState {
   error?: string;
 }
 
+/** 远端输入光标相对视口的像素位置；headless 截图不画系统 caret，前端叠一根竖线。 */
+export interface BrowserCaretRect {
+  x: number;
+  y: number;
+  height: number;
+}
+
 export interface BrowserFocusState {
   tag: string;
   role: string;
@@ -420,6 +427,7 @@ export interface BrowserFocusState {
   labelHint: string;
   editable: boolean;
   hasSelection: boolean;
+  caret?: BrowserCaretRect | null;
 }
 
 /** 子代理模型：默认继承主对话，也可固定到已配置的供应商 × 模型。 */

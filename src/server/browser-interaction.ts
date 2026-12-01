@@ -7,8 +7,8 @@
  */
 import type { Page } from "playwright-core";
 import {
-  BROWSER_INTERACTION_VIEWPORT, type BrowserFocusState, type BrowserInteractionBatch,
-  type BrowserPointerButton, type BrowserSafeCursor, normalizeBrowserCursor,
+  BROWSER_INTERACTION_VIEWPORT, type BrowserCaretRect, type BrowserFocusState,
+  type BrowserInteractionBatch, type BrowserPointerButton, type BrowserSafeCursor, normalizeBrowserCursor,
 } from "./browser-input.js";
 
 const MAX_WHEEL_DELTA = 2_000;
@@ -117,7 +117,17 @@ export async function readBrowserCursor(page: Page, x: number, y: number): Promi
 
 /**
  * 只返回可安全描述焦点的字段。
- * 禁止读取 input.value、密码值、选中文本正文、完整 DOM 或 Cookie。
+ * 禁止读取密码值、选中文本正文、完整 DOM 或 Cookie。
+ *
+ * caret 坐标测量（在远端页面内执行）：
+ * - contenteditable：直接取 Selection 的 Range rect；
+ * - input/textarea：headless 合成层不绘制系统 caret，用「镜像 div」法——复制影响
+ *   排版的样式，把 selectionStart 之前的文本放进同宽容器里量出插入点位置。
+ *   镜像节点测量完立刻移除；文本只在页面内本地使用，不回传。
+ *
+ * 实现约束：evaluate 回调会被整体 toString() 发到浏览器执行，tsx(esbuild keepNames)
+ * 会给回调内任何嵌套函数注入 `__name(...)` 调用，而浏览器端没有该辅助函数。
+ * 所以这里不能声明嵌套函数（function / 箭头函数都会触发），只能写成线性代码。
  */
 export async function readBrowserFocusState(page: Page): Promise<BrowserFocusState | null> {
   return page.evaluate(() => {
@@ -128,9 +138,9 @@ export async function readBrowserFocusState(page: Page): Promise<BrowserFocusSta
     const input = active as HTMLInputElement;
     const tag = active.tagName.toLowerCase();
     const type = tag === "input" ? input.type : "";
-    const editable = tag === "textarea" || tag === "select"
-      || (tag === "input" && !["button", "submit", "reset", "checkbox", "radio", "file", "image"].includes(type))
-      || active.isContentEditable;
+    const textEditable = tag === "textarea"
+      || (tag === "input" && !["button", "submit", "reset", "checkbox", "radio", "file", "image", "range", "color", "hidden"].includes(type));
+    const editable = textEditable || tag === "select" || active.isContentEditable;
     const selection = window.getSelection();
     const labelHint = (
       active.getAttribute("aria-label")
@@ -139,6 +149,94 @@ export async function readBrowserFocusState(page: Page): Promise<BrowserFocusSta
       || active.getAttribute("title")
       || ""
     ).replace(/\s+/g, " ").trim().slice(0, 80);
+
+    let caret: BrowserCaretRect | null = null;
+    if (editable && textEditable && (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) {
+      // ---- input / textarea：镜像 div 测量 selectionStart 处的插入点 ----
+      const start = active.selectionStart;
+      if (start !== null) {
+        const rect = active.getBoundingClientRect();
+        const style = getComputedStyle(active);
+        const isTextarea = active instanceof HTMLTextAreaElement;
+        const mirror = document.createElement("div");
+        mirror.setAttribute("aria-hidden", "true");
+        mirror.setAttribute("data-agentatlas-caret-mirror", "1");
+        const copyKeys = [
+          "box-sizing", "width", "padding-top", "padding-right", "padding-bottom", "padding-left",
+          "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+          "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height",
+          "text-transform", "word-spacing", "text-indent", "white-space", "word-wrap", "word-break",
+          "overflow-wrap", "tab-size", "direction",
+        ];
+        for (const key of copyKeys) mirror.style.setProperty(key, style.getPropertyValue(key));
+        mirror.style.position = "fixed";
+        mirror.style.left = "-99999px";
+        mirror.style.top = "0";
+        mirror.style.visibility = "hidden";
+        mirror.style.height = "auto";
+        if (isTextarea) {
+          mirror.style.whiteSpace = "pre-wrap";
+          mirror.style.overflowWrap = "break-word";
+        } else {
+          mirror.style.whiteSpace = "pre";
+          mirror.style.overflow = "hidden";
+        }
+        mirror.appendChild(document.createTextNode((active.value ?? "").slice(0, start)));
+        const marker = document.createElement("span");
+        marker.textContent = "\u200b";
+        mirror.appendChild(marker);
+        document.body.appendChild(mirror);
+        try {
+          const markerRect = marker.getBoundingClientRect();
+          const mirrorRect = mirror.getBoundingClientRect();
+          const lineHeight = parseFloat(style.lineHeight);
+          const fallbackHeight = Number.isFinite(lineHeight) ? lineHeight : (parseFloat(style.fontSize) || 16) * 1.2;
+          let measuredX: number;
+          let measuredY: number;
+          let measuredHeight: number;
+          if (markerRect.width === 0 && markerRect.height === 0) {
+            measuredX = rect.left + parseFloat(style.paddingLeft || "0") + parseFloat(style.borderLeftWidth || "0");
+            measuredY = rect.top + parseFloat(style.paddingTop || "0") + parseFloat(style.borderTopWidth || "0");
+            measuredHeight = fallbackHeight;
+          } else {
+            measuredX = markerRect.left - mirrorRect.left + rect.left - active.scrollLeft;
+            measuredY = markerRect.top - mirrorRect.top + rect.top - active.scrollTop;
+            measuredHeight = markerRect.height || fallbackHeight;
+          }
+          // 光标落在元素可视区域外（内部滚动到看不见的位置）时不画，避免竖线漂在页面上。
+          const pad = 2;
+          if (measuredX >= rect.left - pad && measuredX <= rect.right + pad
+            && measuredY >= rect.top - pad && measuredY <= rect.bottom + pad) {
+            caret = { x: measuredX, y: measuredY, height: measuredHeight };
+          }
+        } finally {
+          mirror.remove();
+        }
+      }
+    } else if (editable && !textEditable) {
+      // ---- contenteditable：取折叠 Selection 的 Range rect ----
+      if (selection && selection.rangeCount > 0 && active.contains(selection.anchorNode)) {
+        const range = selection.getRangeAt(0).cloneRange();
+        range.collapse(false);
+        let rects: DOMRectList | undefined;
+        const node = range.endContainer;
+        if (node.nodeType === Node.TEXT_NODE) {
+          const probe = document.createRange();
+          probe.setStart(node, range.endOffset > 0 ? range.endOffset - 1 : 0);
+          probe.setEnd(node, range.endOffset);
+          rects = probe.getClientRects();
+        }
+        if (!rects || rects.length === 0) rects = range.getClientRects();
+        if (rects && rects.length > 0) {
+          const last = rects[rects.length - 1]!;
+          caret = { x: last.right, y: last.top, height: last.height };
+        } else {
+          const rect = range.getBoundingClientRect();
+          if (rect.width !== 0 || rect.height !== 0) caret = { x: rect.right, y: rect.top, height: rect.height };
+        }
+      }
+    }
+
     return {
       tag,
       role: active.getAttribute("role") || "",
@@ -146,6 +244,7 @@ export async function readBrowserFocusState(page: Page): Promise<BrowserFocusSta
       labelHint,
       editable,
       hasSelection: Boolean(selection && !selection.isCollapsed && selection.toString().length > 0),
+      caret,
     };
   }).catch(() => null);
 }

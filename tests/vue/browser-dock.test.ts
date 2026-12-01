@@ -10,6 +10,7 @@ import { createPinia, setActivePinia, type Pinia } from "pinia";
 import BrowserDockVue from "../../src/client/views/browser/browser-dock-vue.vue";
 import type { BrowserDockSnapshot } from "../../src/client/stores/browser/browser-dock.js";
 import { state } from "../../src/client/core/state.js";
+import { remoteCaretPlacement } from "../../src/client/modules/remote-caret.js";
 
 let pinia: Pinia;
 
@@ -420,5 +421,61 @@ describe("Browser Use 画面", () => {
     expect(button).toBeTruthy();
     button!.dispatchEvent(new Event("click", { bubbles: true }));
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("caret 坐标换算：视口内返回百分比，越界/异常返回 null", () => {
+    expect(remoteCaretPlacement({ x: 640, y: 400, height: 20 })).toEqual({
+      leftPercent: 50,
+      topPercent: 50,
+      heightPercent: 2.5,
+    });
+    // 2px 容差内视为贴边合法（getBoundingClientRect 亚像素误差），超出才拒绝
+    expect(remoteCaretPlacement({ x: 1282, y: 10, height: 20 })).not.toBeNull();
+    expect(remoteCaretPlacement({ x: 1283, y: 10, height: 20 })).toBeNull();
+    expect(remoteCaretPlacement({ x: 10, y: 795, height: 20 })).toBeNull();
+    expect(remoteCaretPlacement({ x: Number.NaN, y: 10, height: 20 })).toBeNull();
+    expect(remoteCaretPlacement({ x: 10, y: 10, height: 0 })).toBeNull();
+    expect(remoteCaretPlacement(null)).toBeNull();
+  });
+
+  it("远端聚焦可编辑元素时在截图上渲染输入光标竖线", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot({
+      interactionProtocol: 1,
+      viewport: { width: 1280, height: 800 },
+      activeElement: {
+        tag: "input", role: "", type: "text", labelHint: "搜索", editable: true, hasSelection: false,
+        caret: { x: 320, y: 200, height: 20 },
+      },
+    });
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    // happy-dom 不做布局：手动给出图片渲染矩形，模拟截图在画布里居中后的实际位置。
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    const wrap = screen.parentElement as HTMLElement;
+    Object.defineProperty(screen, "naturalWidth", { value: 1280, configurable: true });
+    screen.getBoundingClientRect = () => ({ left: 112, top: 50, width: 640, height: 400, right: 752, bottom: 450, x: 112, y: 50, toJSON: () => ({}) });
+    wrap.getBoundingClientRect = () => ({ left: 100, top: 40, width: 660, height: 420, right: 760, bottom: 460, x: 100, y: 40, toJSON: () => ({}) });
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+    const caret = document.getElementById("browser-dock-caret");
+    expect(caret).toBeTruthy();
+    // 320/1280 = 25% → 12 + 640×0.25 = 172；200/800 = 25% → 10 + 400×0.25 = 110
+    expect(caret!.style.left).toBe("172px");
+    expect(caret!.style.top).toBe("110px");
+    expect(caret!.style.height).toBe("10px");
+  });
+
+  it("远端未聚焦可编辑元素时不渲染输入光标", async () => {
+    installImageStub();
+    window.__agentatlasBrowserDock = snapshot({
+      interactionProtocol: 1,
+      activeElement: { tag: "input", role: "", type: "text", labelHint: "搜索", editable: false, hasSelection: false, caret: null },
+    });
+    await mountAndSettle();
+    flushLastImage();
+    await flushPromises();
+    expect(document.getElementById("browser-dock-caret")).toBeNull();
   });
 });

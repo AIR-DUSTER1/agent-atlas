@@ -137,7 +137,7 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
 
 .browser-dock-canvas {
   position: relative; flex: 1; min-height: 0; padding: 12px;
-  display: grid; place-items: center; overflow: hidden;
+  display: grid; place-items: stretch; overflow: hidden;
   background: linear-gradient(160deg, var(--bg), var(--bg-side));
 }
 #browser-dock-screen {
@@ -147,6 +147,40 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
 #browser-dock-screen.ready { display: block; }
+/* 截图与 caret 叠加层共用一个 wrapper：wrapper 占满画布网格区域并居中图片，
+   叠加层用 ResizeObserver 算出的像素矩形定位，跟随 object-fit 缩放与 resize。 */
+.browser-dock-screen-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.browser-dock-screen-wrap > #browser-dock-screen {
+  /* 父级是 flex 容器（高度已由画布确定），百分比能正确解析。 */
+  flex: none;
+}
+/* 远端输入光标：headless 截图不画系统 caret，这里补一根竖线让用户看见插入点。
+   1px 的细线在缩放后会亚像素模糊，用 min-width 保底。 */
+.browser-dock-caret {
+  position: absolute;
+  width: 1px;
+  min-width: 1.5px;
+  margin-left: -0.5px;
+  border-radius: 1px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.55), 0 0 6px rgba(91,140,255,.55);
+  pointer-events: none;
+  animation: browser-dock-caret-blink 1.06s steps(1, end) infinite;
+}
+@keyframes browser-dock-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
 #browser-dock-screen:focus-visible,
 .browser-dock-canvas.keyboard-focused #browser-dock-screen {
   outline: 2px solid var(--accent);
@@ -198,4 +232,5 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
 
 @media (prefers-reduced-motion: reduce) {
   #conversation-lane { transition: none; }
+  .browser-dock-caret { animation: none; }
 }
