@@ -226,7 +226,18 @@
 
 /* ============================== 主区 ============================== */
 #main {
-  position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0;
+}
+
+/* 会话列是消息流、输入框和“回到底部”按钮的唯一布局锚点；
+   Browser Use 打开时只缩窄这一列，不再分别猜两个子元素的右边界。 */
+#conversation-lane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
 
 #topbar {
   height: 52px;

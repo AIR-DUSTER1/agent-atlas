@@ -259,8 +259,8 @@ test("右侧画面支持用户手动操作：点击/输入/按键/滚动接线",
   const app = await readFile("src/server/app.ts", "utf8");
   const css = await readFile("src/client/styles/browser/browser-use.css", "utf8");
   // 画面点击按坐标换算后提交；滚轮用 prevent 避免带动聊天区
-  assert.match(dockVue, /@click="clickScreen"/);
-  assert.match(dockVue, /@wheel\.prevent="wheelScreen"/);
+  assert.match(dockVue, /@click="onScreenClick"/);
+  assert.match(dockVue, /@wheel\.prevent="onScreenWheel"/);
   assert.match(dockVue, /id="browser-dock-type"/);
   assert.match(dockVue, /id="browser-dock-type-send"/);
   assert.match(dockVue, /id="browser-dock-key-enter"/);
@@ -274,6 +274,12 @@ test("右侧画面支持用户手动操作：点击/输入/按键/滚动接线",
   assert.match(view, /setControl: setDockControl/);
   assert.match(view, /controlMode/);
   assert.match(css, /browser-dock-control/);
+  assert.match(dockVue, /useLiveBrowserPointer/);
+  assert.match(dockVue, /useLiveBrowserKeyboard/);
+  assert.match(dockVue, /id="browser-dock-ime"/);
+  assert.match(view, /interact: interactDock/);
+  assert.match(view, /action: "interaction"/);
+  assert.match(app, /browserOperateBodySchema/);
 });
 
 test("按键白名单：支持修饰键组合与常用键，拒绝未知键名", () => {

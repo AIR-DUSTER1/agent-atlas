@@ -14,10 +14,14 @@ import { ApiError, api } from "../../core/api.js";
 import { $ } from "../../core/dom.js";
 import { state } from "../../core/state.js";
 import { toast } from "../../ui/toast.js";
-import type { BrowserControlMode, BrowserDockSnapshot, BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
+import type {
+  BrowserControlMode, BrowserDockSnapshot, BrowserDockUserInput, BrowserInteractionAck,
+  BrowserInteractionRequest,
+} from "../../stores/browser/browser-dock.js";
 import type { BrowserPageState, ToolPart } from "../../modules/types.js";
 
-const POLL_INTERVAL_MS = 1_200;
+const POLL_INTERVAL_IDLE_MS = 1_200;
+const POLL_INTERVAL_INTERACTIVE_MS = 500;
 /** 手动打开浏览器的默认首页：之后由用户在地址栏自行跳转（服务端仍过 SSRF 防线）。 */
 const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 
@@ -29,7 +33,7 @@ const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 const browserDockByChat = new Map<string, string>();
 /** 发起过求职采集/登录的聊天会话；job 源同一时间只有一个服务端 live。 */
 const jobDockByChat = new Set<string>();
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 /** 当前可见画面的 Browser Use threadId；null 表示没有可见浏览器。 */
 let dockSessionId: string | null = null;
 /** 当前可见画面所属的聊天会话 UUID，用于跨会话防御。 */
@@ -39,6 +43,10 @@ let lastUpdatedAt = 0;
 let dockGeneration = 0;
 /** 按目标 key 防重入，不同会话/不同来源的轮询可以并行。 */
 const inFlightPolls = new Set<string>();
+/** 每个 Browser Use 会话的下一条 interaction sequence；只在服务端 ack 后推进。 */
+const interactionSequences = new Map<string, number>();
+/** 同会话人工交互严格串行，避免 down/move/up 或键盘文本乱序。 */
+const interactionChains = new Map<string, Promise<unknown>>();
 /** 上一次发布的快照：同会话的字段增量合并，字段未变就不推送。 */
 let lastSnapshot: BrowserDockSnapshot | null = null;
 
@@ -123,36 +131,62 @@ function hideDockShell(): void {
 }
 
 function stopPolling(): void {
-  if (pollTimer) clearInterval(pollTimer);
+  if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
 }
 
 function startPolling(): void {
   stopPolling();
-  pollTimer = setInterval(() => { void refreshBrowserDock(); }, POLL_INTERVAL_MS);
+  const tick = async (): Promise<void> => {
+    await refreshBrowserDock();
+    if (!lastSnapshot?.visible) return;
+    const delay = lastSnapshot.controlMode === "user" || lastSnapshot.interactionProtocol === 1
+      ? POLL_INTERVAL_INTERACTIVE_MS
+      : POLL_INTERVAL_IDLE_MS;
+    pollTimer = setTimeout(() => { void tick(); }, delay);
+  };
+  void tick();
 }
 
 function applyPageState(page: BrowserPageState): void {
-  const shotChanged = page.updatedAt !== lastUpdatedAt;
-  if (shotChanged) lastUpdatedAt = page.updatedAt;
+  const screenshotVersion = page.screenshotUpdatedAt ?? page.updatedAt;
+  const shotChanged = screenshotVersion !== lastUpdatedAt;
+  if (shotChanged) lastUpdatedAt = screenshotVersion;
+  interactionSequences.set(
+    page.sessionId,
+    Math.max(interactionSequences.get(page.sessionId) ?? 0, page.lastSequence ?? 0),
+  );
+  const focusHint = page.activeElement?.editable
+    ? page.activeElement.labelHint
+      ? `可直接输入：${page.activeElement.labelHint}`
+      : "可直接输入"
+    : "";
   publish({
     visible: true,
     title: page.title || page.url || "未命名页面",
     url: page.url || "about:blank",
-    meta: `更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`,
+    meta: focusHint
+      ? `${focusHint} · 更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`
+      : `更新于 ${new Date(page.updatedAt).toLocaleTimeString()} · 会话隔离`,
     stateText: page.error
       ? "页面异常"
       : page.controlMode === "user"
-        ? "你正在操作"
-        : page.busy ? "AI 操作中" : "实时连接",
+        ? page.interactionOwner === "user" ? "你正在操作" : "用户控制"
+        : page.busy ? "AI 操作中" : "AI 控制",
     stateTone: page.error ? "" : page.busy || page.controlMode === "user" ? "busy" : "live",
     interactive: true,
     controlMode: page.controlMode,
     controlChangedAt: page.controlChangedAt,
+    interactionProtocol: page.interactionProtocol ?? 0,
+    interactionOwner: page.interactionOwner ?? (page.controlMode === "agent" ? "agent" : "idle"),
+    safeCursor: page.safeCursor ?? "default",
+    activeElement: page.activeElement ?? null,
+    manualLeaseUntil: page.manualLeaseUntil ?? null,
+    lastSequence: page.lastSequence ?? 0,
     controlSwitchVisible: true,
     emptyVisible: Boolean(page.error),
     ...(shotChanged
-      ? { screenshotSrc: `/api/browser/sessions/${encodeURIComponent(page.sessionId)}/screenshot?v=${page.updatedAt}` }
+      ? { screenshotSrc: `/api/browser/sessions/${encodeURIComponent(page.sessionId)}/screenshot?v=${screenshotVersion}` }
       : {}),
     ...(page.error
       ? { emptyTitle: page.error, emptyDetail: "请让 Agent 重新打开或刷新页面" }
@@ -412,6 +446,10 @@ function closeDockSession(): void {
     browserDockByChat.delete(owner);
     jobDockByChat.delete(owner);
   }
+  if (sessionId) {
+    interactionSequences.delete(sessionId);
+    interactionChains.delete(sessionId);
+  }
   hideDockShell();
   // job 源没有服务端会话要清理：采集还在后台继续，画面只是观察窗口。
   if (wasJob || !sessionId) return;
@@ -495,6 +533,64 @@ async function operateDock(input: BrowserDockUserInput): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+interface BrowserInteractionApiResult extends BrowserInteractionAck {
+  state: BrowserPageState;
+}
+
+/**
+ * Browser Use 新批量交互通道。
+ * sequence 只在服务端 ack 后推进；网络结果未知时下一次重试会复用同一序号，
+ * 服务端以幂等 ack 消除“已执行但响应丢失”造成的重复输入。
+ */
+async function interactDock(request: BrowserInteractionRequest): Promise<BrowserInteractionAck | null> {
+  if (jobMode || !dockSessionId || request.sessionId !== dockSessionId || lastSnapshot?.controlMode !== "user") return null;
+  const sessionId = request.sessionId;
+  const previous = interactionChains.get(sessionId) ?? Promise.resolve();
+  const run = previous.then(async (): Promise<BrowserInteractionAck | null> => {
+    if (dockSessionId !== sessionId || lastSnapshot?.controlMode !== "user") return null;
+    let sequence = (interactionSequences.get(sessionId) ?? 0) + 1;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const result = await api<BrowserInteractionApiResult>(
+          `/api/browser/sessions/${encodeURIComponent(sessionId)}/operate`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "interaction",
+              sequence,
+              capture: request.capture ?? "none",
+              events: request.events,
+            }),
+          },
+        );
+        interactionSequences.set(sessionId, result.ackSequence);
+        applyPageState(result.state);
+        return result;
+      } catch (err) {
+        lastError = err;
+        // 409 表示服务端序号领先或本批过期：同步最新 state 后换下一个序号重试。
+        if (err instanceof ApiError && err.status === 409) {
+          await refreshBrowserDock();
+          sequence = (interactionSequences.get(sessionId) ?? 0) + 1;
+          continue;
+        }
+        // 400 是确定性参数错误，不重试；429/网络波动重试同一序号即可拿到幂等 ack。
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) break;
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
+      }
+    }
+    // 输入正文不进入错误文案或 toast；只显示服务端给的动作级原因。
+    const message = lastError instanceof ApiError ? lastError.message : "浏览器输入暂时失败，请重试";
+    toast(`浏览器操作失败：${message}`, "error");
+    void refreshBrowserDock();
+    return null;
+  });
+  interactionChains.set(sessionId, run.then(() => undefined, () => undefined));
+  return run;
 }
 
 /**
@@ -601,6 +697,7 @@ export function bindBrowserDock(): void {
     close: closeDockSession,
     navigate: (url: string) => { void navigateDock(url).catch(() => {}); },
     operate: operateDock,
+    interact: interactDock,
     setControl: setDockControl,
     open: () => { void openManualBrowser(); },
   };

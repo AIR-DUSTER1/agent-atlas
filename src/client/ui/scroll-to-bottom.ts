@@ -16,6 +16,8 @@ import { icon } from "./icon.js";
 const NEAR_BOTTOM_PX = 120;
 const SHOW_DISTANCE_PX = 220;
 let button: HTMLButtonElement | null = null;
+let lane: HTMLElement | null = null;
+let resizeObserver: ResizeObserver | null = null;
 let count = 0;
 /** 平滑滚动进行中：用于判断用户的滚轮是否在动画期间发生。 */
 let animating = false;
@@ -60,10 +62,20 @@ export function resetNewMessageCount(): void {
   count = 0;
   render();
 }
+function positionButton(): void {
+  if (!button || !lane) return;
+  const composer = document.getElementById("composer");
+  if (!composer) return;
+  const laneRect = lane.getBoundingClientRect();
+  const composerRect = composer.getBoundingClientRect();
+  const gapFromLaneBottom = Math.max(0, laneRect.bottom - composerRect.top);
+  button.style.bottom = String(Math.max(12, gapFromLaneBottom + 10)) + "px";
+}
+
 export function bindScrollToBottom(): void {
   if (button) return;
-  const main = document.getElementById("main");
-  if (!main) return;
+  lane = document.getElementById("conversation-lane") ?? document.getElementById("main");
+  if (!lane) return;
   button = h("button", {
     type: "button",
     class: "scroll-bottom-btn hidden",
@@ -85,7 +97,15 @@ export function bindScrollToBottom(): void {
       chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: "smooth" });
     },
   }, icon("ArrowDown", { size: 14 }), h("span", { class: "scroll-bottom-label", "aria-live": "polite" }, "回到底部"));
-  main.appendChild(button);
+  lane.appendChild(button);
+  positionButton();
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => positionButton());
+    resizeObserver.observe(lane);
+    const composer = document.getElementById("composer");
+    if (composer) resizeObserver.observe(composer);
+  }
+  window.addEventListener("resize", positionButton, { passive: true });
 
   // 用户意图优先：滚轮 / 触摸 / 键盘滚动一律立刻中止平滑动画。
   // passive: true 不阻塞滚动，cancel 只是把当前坐标钉住。

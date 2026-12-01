@@ -383,6 +383,7 @@ export interface PluginSettingsState {
 
 export interface BrowserUseState {
   available: boolean;
+  interactionProtocol?: number;
   browserName: string;
   executableName: string;
   activeSessions: number;
@@ -398,11 +399,27 @@ export interface BrowserPageState {
   url: string;
   title: string;
   updatedAt: number;
+  screenshotUpdatedAt?: number;
   viewport: { width: number; height: number };
   /** agent = AI 拥有操作权；user = 用户拥有操作权。 */
   controlMode: "agent" | "user";
   controlChangedAt: number;
+  interactionProtocol?: number;
+  interactionOwner?: "agent" | "user" | "idle";
+  safeCursor?: string;
+  activeElement?: BrowserFocusState | null;
+  manualLeaseUntil?: number | null;
+  lastSequence?: number;
   error?: string;
+}
+
+export interface BrowserFocusState {
+  tag: string;
+  role: string;
+  type: string;
+  labelHint: string;
+  editable: boolean;
+  hasSelection: boolean;
 }
 
 /** 子代理模型：默认继承主对话，也可固定到已配置的供应商 × 模型。 */

@@ -4,7 +4,7 @@
  * 截图地址与 ready 类、空态文案、关闭按钮只发命令面意图、快照重复推送幂等。
  * 数据全部经 window 快照通道注入（bundle 与 1:1 副本是两个 pinia 实例）。
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia, type Pinia } from "pinia";
 import BrowserDockVue from "../../src/client/views/browser/browser-dock-vue.vue";
@@ -27,6 +27,12 @@ function snapshot(overrides: Partial<BrowserDockSnapshot> = {}): BrowserDockSnap
     interactive: true,
     controlMode: "user",
     controlChangedAt: 1,
+    interactionProtocol: 0,
+    interactionOwner: "idle",
+    safeCursor: "default",
+    activeElement: null,
+    manualLeaseUntil: null,
+    lastSequence: 0,
     controlSwitchVisible: true,
     emptyVisible: false,
     emptyTitle: "等待 Agent 打开网页",
@@ -43,6 +49,10 @@ beforeEach(() => {
   window.__agentatlasBrowserDockListeners = new Set();
   window.__agentatlasBrowserDockCommands = {};
   state.currentId = "chat-1";
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function mountPanel(): void {
@@ -225,6 +235,88 @@ describe("Browser Use 画面", () => {
     });
     await mountAndSettle();
     expect((document.getElementById("browser-dock-type") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("批量协议：pointerdown/up 合并为规范事件并携带 settled 截图意图", async () => {
+    const interact = vi.fn().mockResolvedValue({
+      ok: true,
+      ackSequence: 1,
+      duplicate: false,
+      interaction: { owner: "user", manualLeaseUntil: Date.now() + 5_000, safeCursor: "text", capturePending: false },
+    });
+    window.__agentatlasBrowserDockCommands = { interact };
+    window.__agentatlasBrowserDock = snapshot({
+      interactionProtocol: 1,
+      interactionOwner: "user",
+      safeCursor: "text",
+    });
+    await mountAndSettle();
+    const screen = document.getElementById("browser-dock-screen") as HTMLImageElement;
+    Object.defineProperty(screen, "naturalWidth", { configurable: true, value: 1_280 });
+    Object.defineProperty(screen, "naturalHeight", { configurable: true, value: 800 });
+    screen.getBoundingClientRect = () => ({
+      x: 0, y: 0, top: 0, left: 0, right: 1_280, bottom: 800,
+      width: 1_280, height: 800, toJSON: () => ({}),
+    });
+    screen.setPointerCapture = vi.fn();
+    screen.releasePointerCapture = vi.fn();
+    screen.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, clientX: 128, clientY: 80, button: 0, buttons: 1, pointerId: 9,
+    }));
+    screen.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true, clientX: 128, clientY: 80, button: 0, buttons: 0, pointerId: 9,
+    }));
+    await flushPromises();
+    expect(interact).toHaveBeenCalledTimes(2);
+    expect(interact.mock.calls[0][0]).toMatchObject({
+      capture: "none",
+      events: [{ type: "pointer", event: "down", x: 128, y: 80, button: "left", pointerId: 9 }],
+    });
+    expect(interact.mock.calls[1][0]).toMatchObject({
+      capture: "settled",
+      events: [{ type: "pointer", event: "up", x: 128, y: 80, button: "left", pointerId: 9 }],
+    });
+    expect(screen.style.cursor).toBe("text");
+  });
+
+  it("批量协议：直接键盘输入按短窗口合并，输入法只在 compositionend 提交一次", async () => {
+    vi.useFakeTimers();
+    const interact = vi.fn().mockResolvedValue({
+      ok: true,
+      ackSequence: 1,
+      duplicate: false,
+      interaction: { owner: "user", manualLeaseUntil: Date.now() + 5_000, safeCursor: "text", capturePending: false },
+    });
+    window.__agentatlasBrowserDockCommands = { interact };
+    window.__agentatlasBrowserDock = snapshot({ interactionProtocol: 1 });
+    await mountAndSettle();
+    const input = document.getElementById("browser-dock-ime") as HTMLTextAreaElement;
+    input.focus();
+    input.value = "abc";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(interact).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+    expect(interact).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      events: [{ type: "text", text: "abc", source: "typing" }],
+      capture: "settled",
+    });
+
+    interact.mockClear();
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.value = "ni";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(interact).not.toHaveBeenCalled();
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(compositionEnd, "data", { value: "你" });
+    input.dispatchEvent(compositionEnd);
+    await flushPromises();
+    expect(interact).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      events: [{ type: "text", text: "你", source: "composition" }],
+      capture: "settled",
+    });
   });
 
   it("空态声明 emptyAction 时显示「打开浏览器」并只发 open 命令", async () => {

@@ -15,12 +15,20 @@ import { Button, Switch } from "antdv-next";
 import AntdvProvider from "../../ui/antdv-provider.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useBrowserDockStore } from "../../stores/browser/browser-dock.js";
-import type { BrowserDockUserInput } from "../../stores/browser/browser-dock.js";
+import type {
+  BrowserDockUserInput, BrowserInteractionAck, BrowserInteractionRequest,
+} from "../../stores/browser/browser-dock.js";
 import { state } from "../../core/state.js";
+import { useLiveBrowserPointer } from "../../modules/live-browser-pointer.js";
+import { useLiveBrowserKeyboard } from "../../modules/live-browser-keyboard.js";
+import { safeBrowserCursor } from "../../modules/remote-cursor.js";
 
 const store = useBrowserDockStore();
 const screenReady = ref(false);
 const controlBusy = ref(false);
+const screenElement = ref<HTMLImageElement | null>(null);
+const imeInput = ref<HTMLTextAreaElement | null>(null);
+const keyboardFocused = ref(false);
 
 const snapshot = computed(() => store.snapshot);
 // 这是跨会话渲染的最后一道防线：即使后台事件误把快照推上来，只要 owner
@@ -84,9 +92,25 @@ const operable = computed(() =>
 );
 const controlSwitchVisible = computed(() => visible.value && snapshot.value?.controlSwitchVisible === true);
 const agentControlled = computed(() => snapshot.value?.controlMode !== "user");
+const bulkInteraction = computed(() => controlSwitchVisible.value && snapshot.value?.interactionProtocol === 1);
+const canvasCursor = computed(() => operable.value ? safeBrowserCursor(snapshot.value?.safeCursor) : "default");
+const focusHint = computed(() => {
+  if (!operable.value) return agentControlled.value ? "切换到「用户操作」可接管页面" : "等待页面就绪";
+  if (snapshot.value?.activeElement?.editable) {
+    const label = snapshot.value.activeElement.labelHint;
+    return label ? `可直接输入：${label}` : "可直接输入";
+  }
+  return "点击页面输入框后可直接键入";
+});
 
 function operate(input: BrowserDockUserInput): Promise<boolean> {
   return window.__agentatlasBrowserDockCommands?.operate?.(input) ?? Promise.resolve(false);
+}
+
+function interact(request: BrowserInteractionRequest): Promise<BrowserInteractionAck | null> {
+  const sessionId = snapshot.value?.sessionId;
+  if (!sessionId) return Promise.resolve(null);
+  return window.__agentatlasBrowserDockCommands?.interact?.({ ...request, sessionId }) ?? Promise.resolve(null);
 }
 
 const {
@@ -97,6 +121,43 @@ const {
   pressKey,
   clearField,
 } = useLiveBrowserInput(operate, operable);
+
+const pointer = useLiveBrowserPointer(interact, operable, () => {
+  imeInput.value?.focus({ preventScroll: true });
+});
+const keyboard = useLiveBrowserKeyboard(interact, operable, imeInput);
+
+function onScreenClick(event: MouseEvent): void {
+  if (!bulkInteraction.value) clickScreen(event);
+}
+
+function onScreenWheel(event: WheelEvent): void {
+  if (bulkInteraction.value) pointer.onWheel(event);
+  else wheelScreen(event);
+}
+
+function onScreenFocus(): void {
+  if (bulkInteraction.value && operable.value) imeInput.value?.focus({ preventScroll: true });
+}
+
+function onImeFocus(): void {
+  keyboardFocused.value = true;
+}
+
+function onImeBlur(): void {
+  keyboardFocused.value = false;
+  keyboard.onBlur();
+}
+
+function releaseBrowserInput(): void {
+  pointer.release();
+  keyboard.release();
+}
+
+watch(() => snapshot.value?.controlMode, (mode) => {
+  if (mode !== "user") releaseBrowserInput();
+});
+onUnmounted(releaseBrowserInput);
 
 // ---------------------------------------------------------------------------
 // 地址栏点击编辑：默认只读 span（e2e 文本契约），点击换成 input，回车提交导航。
@@ -134,9 +195,11 @@ const listener = (): void => {
 
 onMounted(() => {
   store.apply(window.__agentatlasBrowserDock ?? null);
+  window.addEventListener("blur", releaseBrowserInput);
   (window.__agentatlasBrowserDockListeners ??= new Set()).add(listener);
 });
 onUnmounted(() => {
+  window.removeEventListener("blur", releaseBrowserInput);
   window.__agentatlasBrowserDockListeners?.delete(listener);
 });
 </script>
@@ -201,7 +264,12 @@ onUnmounted(() => {
         />
       </div>
     </div>
-    <div class="browser-dock-inputbar" :class="{ disabled: !operable }">
+    <div v-if="bulkInteraction" id="browser-dock-interaction-status" class="browser-dock-interaction-status" aria-live="polite">
+      <span>{{ focusHint }}</span>
+      <span v-if="keyboard.inputError.value" class="browser-dock-input-error" role="alert">{{ keyboard.inputError.value }}</span>
+      <span v-else class="browser-dock-keyboard-state">{{ keyboardFocused ? "键盘已聚焦画面" : "画面未聚焦" }}</span>
+    </div>
+    <div v-else class="browser-dock-inputbar" :class="{ disabled: !operable }">
       <!-- 手动操作只对 Browser Use 会话开放：先点画面里的输入框拿到焦点，再在这里
            输入文字；回车只发送文本，不代替页面里的提交动作。 -->
       <input
@@ -221,20 +289,48 @@ onUnmounted(() => {
       <Button id="browser-dock-key-tab" size="small" :disabled="!operable" title="向页面发送 Tab，切换输入焦点" @click="pressKey('Tab')">Tab</Button>
       <Button id="browser-dock-clear" size="small" :disabled="!operable" title="清空页面当前聚焦的输入框" @click="clearField">清空</Button>
     </div>
-    <div class="browser-dock-canvas">
+    <div class="browser-dock-canvas" :class="{ 'keyboard-focused': keyboardFocused }">
       <img
         id="browser-dock-screen"
-        :class="{ ready: screenReady }"
+        ref="screenElement"
+        :class="{ ready: screenReady, dragging: pointer.dragging.value }"
         :src="screenshotSrc || undefined"
         alt="Browser Use 当前页面画面"
+        role="application"
+        tabindex="0"
+        :aria-label="bulkInteraction ? 'Browser Use 页面，可直接点击和键盘输入' : 'Browser Use 当前页面画面'"
+        :style="{ cursor: canvasCursor }"
         :title="operable
-          ? '点击画面即可操作页面；滚轮可翻页'
+          ? focusHint
           : agentControlled ? '当前由 AI 控制；切换为用户操作后可手动点击' : '等待页面就绪'"
         @load="onLoad"
         @error="onError"
-        @click="clickScreen"
-        @wheel.prevent="wheelScreen"
+        @click="onScreenClick"
+        @wheel.prevent="onScreenWheel"
+        @pointerdown="pointer.onPointerDown"
+        @pointermove="pointer.onPointerMove"
+        @pointerup="pointer.onPointerUp"
+        @pointercancel="pointer.onPointerCancel"
+        @contextmenu.prevent
+        @focus="onScreenFocus"
       />
+      <textarea
+        v-if="bulkInteraction"
+        id="browser-dock-ime"
+        ref="imeInput"
+        class="browser-dock-ime"
+        tabindex="-1"
+        aria-label="向 Browser Use 页面输入文字"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        @focus="onImeFocus"
+        @blur="onImeBlur"
+        @compositionstart="keyboard.onCompositionStart"
+        @compositionend="keyboard.onCompositionEnd"
+        @input="keyboard.onInput"
+        @keydown="keyboard.onKeyDown"
+      ></textarea>
       <div id="browser-dock-empty" class="browser-dock-empty" :style="{ visibility: snapshot?.emptyVisible === false ? 'hidden' : 'visible' }">
         <i class="ui-icon" data-icon="Globe" aria-hidden="true"></i>
         <strong>{{ snapshot?.emptyTitle ?? '等待 Agent 打开网页' }}</strong>

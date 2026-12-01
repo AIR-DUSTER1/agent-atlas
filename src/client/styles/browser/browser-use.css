@@ -26,9 +26,8 @@
 }
 #browser-dock.hidden { display: none; }
 
-#main.browser-open #chat-scroll,
-#main.browser-open #composer { margin-right: var(--browser-dock-width); }
-#chat-scroll, #composer { transition: margin-right .18s ease; }
+#main.browser-open #conversation-lane { margin-right: var(--browser-dock-width); }
+#conversation-lane { transition: margin-right .18s ease; }
 
 .browser-dock-head {
   min-height: 52px;
@@ -104,7 +103,23 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
 }
 
 
-/* 手动操作栏：点击画面输入框后，在这里打字；回车只投递文本，不提交页面表单。 */
+/* 新批量协议提示条：直接点击页面输入框后使用物理键盘，不再先切工具栏。 */
+.browser-dock-interaction-status {
+  min-height: 34px;
+  padding: 5px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 11px;
+}
+.browser-dock-keyboard-state { flex: none; color: var(--text-3); }
+.browser-dock-input-error { color: var(--red); text-align: right; }
+
+/* 旧版单动作工具栏：求职登录窗口与缺少批量协议的 Browser Use 会话继续使用。 */
 .browser-dock-inputbar {
   min-height: 38px; padding: 5px 12px; display: flex; align-items: center; gap: 6px;
   border-bottom: 1px solid var(--border-soft); background: var(--bg);
@@ -127,8 +142,27 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
   display: none; max-width: 100%; max-height: 100%; object-fit: contain;
   border: 1px solid var(--border); border-radius: 8px; background: #fff;
   box-shadow: 0 16px 42px rgba(0,0,0,.32);
+  touch-action: none; user-select: none; -webkit-user-select: none;
 }
-#browser-dock-screen.ready { display: block; cursor: pointer; }
+#browser-dock-screen.ready { display: block; }
+#browser-dock-screen:focus-visible,
+.browser-dock-canvas.keyboard-focused #browser-dock-screen {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#browser-dock-screen.dragging { user-select: none; }
+.browser-dock-ime {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: 1px;
+  height: 1px;
+  opacity: 0.01;
+  padding: 0;
+  border: 0;
+  resize: none;
+  pointer-events: none;
+}
 .browser-dock-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 7px; text-align: center;
@@ -151,8 +185,7 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
 
 @media (max-width: 1100px) {
   #browser-dock { width: min(72vw, 620px); min-width: 0; }
-  #main.browser-open #chat-scroll,
-  #main.browser-open #composer { margin-right: 0; }
+  #main.browser-open #conversation-lane { margin-right: 0; }
 }
 
 @media (max-width: 720px) {
@@ -161,5 +194,5 @@ input.browser-dock-url-input:focus { outline: none; border-color: var(--accent);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #chat-scroll, #composer { transition: none; }
+  #conversation-lane { transition: none; }
 }

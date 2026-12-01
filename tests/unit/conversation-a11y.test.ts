@@ -40,8 +40,8 @@ test("流式动画在 prefers-reduced-motion 下全部关闭或停播", async ()
     .join("\n");
   // 1) 打字指示器是无限循环 animation —— 必须 animation: none
   assert.match(reducedBlocks, /\.typing i \{[^}]*animation:\s*none/, "打字指示器必须停播");
-  // 2) 布局级过渡（消息区平移 / 分组 caret）必须 transition: none
-  for (const selector of ["#chat-scroll", ".proj-group-head"]) {
+  // 2) 布局级过渡（会话列让位 / 分组 caret）必须 transition: none
+  for (const selector of ["#conversation-lane", ".proj-group-head"]) {
     const needle = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     assert.match(
       reducedBlocks,

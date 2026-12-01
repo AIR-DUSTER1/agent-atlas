@@ -16,6 +16,51 @@ import "../pinia.js";
 
 /** 右侧浏览器画面的完整展示状态。 */
 export type BrowserControlMode = "agent" | "user";
+export type BrowserInteractionOwner = "agent" | "user" | "idle";
+
+export interface BrowserFocusSnapshot {
+  tag: string;
+  role: string;
+  type: string;
+  labelHint: string;
+  editable: boolean;
+  hasSelection: boolean;
+}
+
+export type BrowserInteractionEvent =
+  | {
+    type: "pointer";
+    event: "move" | "down" | "up" | "cancel";
+    x: number;
+    y: number;
+    buttons: number;
+    pointerId: number;
+    button?: "left" | "middle" | "right";
+    clickCount?: number;
+  }
+  | { type: "wheel"; x?: number; y?: number; deltaX: number; deltaY: number }
+  | { type: "key"; action: "down" | "up" | "press"; key: string }
+  | { type: "text"; text: string; source: "typing" | "composition" }
+  | { type: "cancel"; reason?: string };
+
+export interface BrowserInteractionRequest {
+  /** 组件捕获的 owner session；迟到 blur/cancel 不得投给切换后的新会话。 */
+  sessionId?: string;
+  events: BrowserInteractionEvent[];
+  capture?: "none" | "settled";
+}
+
+export interface BrowserInteractionAck {
+  ok: true;
+  ackSequence: number;
+  duplicate: boolean;
+  interaction: {
+    owner: BrowserInteractionOwner;
+    manualLeaseUntil: number | null;
+    safeCursor: string;
+    capturePending: boolean;
+  };
+}
 
 export interface BrowserDockSnapshot {
   /** 发起 Browser Use / 求职采集的聊天会话 id；组件据此拒绝跨会话显示。 */
@@ -37,6 +82,12 @@ export interface BrowserDockSnapshot {
   /** 浏览器控制权：AI 操作 / 用户操作。 */
   controlMode?: BrowserControlMode;
   controlChangedAt?: number;
+  interactionProtocol?: number;
+  interactionOwner?: BrowserInteractionOwner;
+  safeCursor?: string;
+  activeElement?: BrowserFocusSnapshot | null;
+  manualLeaseUntil?: number | null;
+  lastSequence?: number;
   /** 只有 Browser Use 显示控制权开关；求职采集画面保持独立。 */
   controlSwitchVisible?: boolean;
   /** 空态是否显示「打开浏览器」按钮（右上角侧边栏的未打开状态）。 */
@@ -61,8 +112,10 @@ export interface BrowserDockCommands {
   setControl?: (mode: BrowserControlMode) => Promise<boolean>;
   /** 地址栏手动导航：job 源走采集画面端点，Browser Use 会话走会话导航端点。 */
   navigate?: (url: string) => void;
-  /** 用户手动操作浏览器；返回 false 表示当前画面不可操作（job 源 / 会话已关闭）。 */
+  /** 旧版单动作通道：求职登录窗口和缺少批量协议时继续使用。 */
   operate?: (input: BrowserDockUserInput) => Promise<boolean>;
+  /** 新版批量交互通道；sequence 与背压由 legacy 层统一管理。 */
+  interact?: (request: BrowserInteractionRequest) => Promise<BrowserInteractionAck | null>;
   /** 侧边栏未打开状态下的「打开浏览器」按钮。 */
   open?: () => void;
 }
