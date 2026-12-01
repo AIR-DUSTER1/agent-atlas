@@ -325,6 +325,35 @@ export async function pageBlockedReason(page: Page): Promise<string> {
   return "";
 }
 
+/** 人机验证等待窗口：出现验证页后等用户在右侧画面手动点击，通过后自动续采。 */
+const HUMAN_VERIFY_WAIT_MS = 120_000;
+const HUMAN_VERIFY_POLL_MS = 3_000;
+
+export async function waitForHumanVerification(page: Page, platform: JobPlatform): Promise<boolean> {
+  const label = JOB_PLATFORM_LABELS[platform];
+  const deadline = Date.now() + HUMAN_VERIFY_WAIT_MS;
+  updateJobLive({ message: `${label}人机验证：请在右侧画面点击“确认您是真人”，通过后自动续采（2 分钟内有效）` });
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(HUMAN_VERIFY_POLL_MS);
+    if (!(await pageBlockedReason(page))) {
+      updateJobLive({ message: `${label}验证已通过，继续采集` });
+      await page.waitForTimeout(1_500);
+      return true;
+    }
+  }
+  updateJobLive({ message: `${label}等待人机验证超时` });
+  return false;
+}
+
+/** 采集/详情统一入口：被拦时先进等待窗口，验证通过返回 true 续采，超时抛 PlatformBlockedError。 */
+export async function assertCollectionPassable(page: Page, platform: JobPlatform, label: string): Promise<boolean> {
+  const blocked = await pageBlockedReason(page);
+  if (!blocked) return true;
+  const passed = await waitForHumanVerification(page, platform);
+  if (passed) return true;
+  throw new PlatformBlockedError(`${label}：${blocked}（等待人工验证超时）`);
+}
+
 export interface NativePageRead {
   jobs: JobRecord[];
   cardCount: number;
@@ -457,8 +486,7 @@ async function collectBoss(page: Page, runtime: JobSelectorRuntime, profile: Job
     for (let pageNo = 1; pageNo <= pages; pageNo += 1) {
       const url = `https://www.zhipin.com/web/geek/jobs?query=${encodeURIComponent(keyword)}&city=${city}&page=${pageNo}`;
       await goto(page, url, 2_500);
-      const blocked = await pageBlockedReason(page);
-      if (blocked) throw new PlatformBlockedError(`BOSS直聘：${blocked}`);
+      if (!(await assertCollectionPassable(page, "boss", "BOSS直聘"))) return { jobs: found, warnings };
       const read = await readPageForCollection(page, runtime, "boss", keyword);
       if (read.recovered && !warnings.some((item) => item.includes("临时选择器"))) {
         warnings.push(recoveryWarning("boss", read.recovered, read.read.jobs.length));
@@ -485,8 +513,7 @@ async function collectZhilian(page: Page, runtime: JobSelectorRuntime, profile: 
   for (const keyword of profile.keywords) {
     for (let pageNo = 1; pageNo <= pages; pageNo += 1) {
       await goto(page, `https://www.zhaopin.com/sou/jl${jl}/p${pageNo}?kw=${encodeURIComponent(keyword)}`, 2_500);
-      const blocked = await pageBlockedReason(page);
-      if (blocked) throw new PlatformBlockedError(`智联招聘：${blocked}`);
+      await assertCollectionPassable(page, "zhilian", "智联招聘");
       const read = await readPageForCollection(page, runtime, "zhilian", keyword);
       if (read.recovered && !warnings.some((item) => item.includes("临时选择器"))) {
         warnings.push(recoveryWarning("zhilian", read.recovered, read.read.jobs.length));
@@ -510,8 +537,7 @@ async function collect51Job(page: Page, runtime: JobSelectorRuntime, profile: Jo
   for (const keyword of profile.keywords) {
     for (let pageNo = 1; pageNo <= pages; pageNo += 1) {
       await goto(page, `https://we.51job.com/pc/search?jobArea=${city}&keyword=${encodeURIComponent(keyword)}&searchType=2&pageNum=${pageNo}`, 2_500);
-      const blocked = await pageBlockedReason(page);
-      if (blocked) throw new PlatformBlockedError(`前程无忧：${blocked}`);
+      await assertCollectionPassable(page, "job51", "前程无忧");
       const read = await readPageForCollection(page, runtime, "job51", keyword);
       if (read.recovered && !warnings.some((item) => item.includes("临时选择器"))) {
         warnings.push(recoveryWarning("job51", read.recovered, read.read.jobs.length));
@@ -535,8 +561,7 @@ async function collectLiepin(page: Page, runtime: JobSelectorRuntime, profile: J
   for (const keyword of profile.keywords) {
     for (let pageNo = 0; pageNo < pages; pageNo += 1) {
       await goto(page, `https://www.liepin.com/zhaopin/?key=${encodeURIComponent(keyword)}&dq=${dq}&currentPage=${pageNo}`, 2_500);
-      const blocked = await pageBlockedReason(page);
-      if (blocked) throw new PlatformBlockedError(`猎聘：${blocked}`);
+      await assertCollectionPassable(page, "liepin", "猎聘");
       const read = await readPageForCollection(page, runtime, "liepin", keyword);
       if (read.recovered && !warnings.some((item) => item.includes("临时选择器"))) {
         warnings.push(recoveryWarning("liepin", read.recovered, read.read.jobs.length));
@@ -733,8 +758,9 @@ function extractSection(text: string): string {
 export async function enrichJobInPage(page: Page, job: JobRecord, runtime: JobSelectorRuntime): Promise<boolean> {
   if (!job.applyUrl) return false;
   await goto(page, job.applyUrl, 2_000);
-  const blocked = await pageBlockedReason(page);
-  if (blocked) throw new PlatformBlockedError(`${job.platform}：${blocked}`);
+  const platform = JOB_PLATFORM_LABELS[job.platform as JobPlatform] ? (job.platform as JobPlatform) : null;
+  if (!platform) return false;
+  await assertCollectionPassable(page, platform, job.platform);
   const text = (await page.locator("body").innerText({ timeout: 8_000 })).slice(0, DETAIL_TEXT_LIMIT);
   let jdText = "";
   if (job.platform === "猎聘") {
