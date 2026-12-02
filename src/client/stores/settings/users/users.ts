@@ -76,6 +76,14 @@ export const useUsersStore = defineStore("users", {
       const data = await postJson<{ tempPassword: string }>(`/api/users/${user.userId}/reset-password`, {});
       return data.tempPassword;
     },
+    /** 为访客生成限时临时密码；只在这里返回一次。 */
+    async createGuestPassword(expiresInDays?: number): Promise<{ tempPassword: string; expiresAt: string; mustChangePassword: boolean }> {
+      const data = await postJson<{ tempPassword: string; expiresAt: string; mustChangePassword: boolean }>(
+        ["/api/users/", this.tokenUserId, "/guest-password"].join(""),
+        expiresInDays ? { expiresInDays } : {},
+      );
+      return data;
+    },
     async deleteUser(user: ManagedUser): Promise<void> {
       await api(`/api/users/${user.userId}`, { method: "DELETE" });
       await this.refreshUsers();

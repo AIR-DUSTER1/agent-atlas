@@ -212,13 +212,14 @@ export interface LoginUserRow {
   status: "active" | "disabled";
   password_hash: string | null;
   must_change_password: boolean;
+  password_expires_at: string | Date | null;
 }
 
 /** 按登录名查用户（大小写不敏感）；不校验密码——哈希校验由调用方在锁定检查后做。 */
 export async function findUserByUsername(username: string): Promise<LoginUserRow | null> {
   if (!isPostgresBackend()) return null;
   const result = await querySystem<LoginUserRow>(
-    `SELECT id, username, display_name, role, status, password_hash, must_change_password
+    `SELECT id, username, display_name, role, status, password_hash, must_change_password, password_expires_at
      FROM users WHERE lower(username) = lower($1) LIMIT 1`,
     [username],
   );
@@ -231,11 +232,16 @@ export async function touchLastLogin(userId: string): Promise<void> {
   await querySystem(`UPDATE users SET last_login_at = now() WHERE id = $1`, [userId]);
 }
 
-export async function setUserPassword(userId: string, passwordHash: string, mustChange = false): Promise<void> {
+export async function setUserPassword(
+  userId: string,
+  passwordHash: string,
+  mustChange = false,
+  passwordExpiresAt: Date | null = null,
+): Promise<void> {
   if (!isPostgresBackend()) throw new Error("设置密码需要 STATE_BACKEND=postgres");
   await querySystem(
-    `UPDATE users SET password_hash = $2, must_change_password = $3, updated_at = now() WHERE id = $1`,
-    [userId, passwordHash, mustChange],
+    `UPDATE users SET password_hash = $2, must_change_password = $3, password_expires_at = $4, updated_at = now() WHERE id = $1`,
+    [userId, passwordHash, mustChange, passwordExpiresAt],
   );
 }
 
@@ -402,7 +408,7 @@ export async function isLastActiveAdmin(userId: string): Promise<boolean> {
 export async function resetUserPassword(userId: string): Promise<string> {
   if (!isPostgresBackend()) throw new Error("重置密码需要 STATE_BACKEND=postgres");
   const tempPassword = `${randomUUID().replace(/-/g, "").slice(0, 6)}${randomBytes(3).toString("base64url")}!Aa`;
-  await setUserPassword(userId, await hashPassword(tempPassword), true);
+  await setUserPassword(userId, await hashPassword(tempPassword), true, null);
   return tempPassword;
 }
 
@@ -519,3 +525,14 @@ export async function getAuthGateState(userId: string): Promise<AuthGateState | 
     role: row.role,
   };
 }
+
+/** 为访客生成限时临时密码：过期前可登录，过期后即使密码未改也拒绝。 */
+export async function createGuestPassword(userId: string, ttlDays: number): Promise<{ tempPassword: string; expiresAt: Date }> {
+  if (!isPostgresBackend()) throw new Error("生成访客临时密码需要 STATE_BACKEND=postgres");
+  const days = Number.isFinite(ttlDays) && ttlDays > 0 && ttlDays <= 3650 ? ttlDays : 7;
+  const expiresAt = new Date(Date.now() + days * 86_400_000);
+  const tempPassword = `${randomUUID().replace(/-/g, "").slice(0, 6)}${randomBytes(4).toString("base64url")}!Aa`;
+  await setUserPassword(userId, await hashPassword(tempPassword), true, expiresAt);
+  return { tempPassword, expiresAt };
+}
+

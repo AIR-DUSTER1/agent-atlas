@@ -175,6 +175,24 @@ async function createToken(): Promise<void> {
   }
 }
 
+async function createGuestPassword(): Promise<void> {
+  if (!tokenPickerModel.value) {
+    status("✗ 请先选择目标用户", "err");
+    return;
+  }
+  if (tokenPickerModel.value !== store.tokenUserId) {
+    try { await store.loadTokens(tokenPickerModel.value); } catch { /* 下面创建时再报错 */ }
+  }
+  const days = tokenDays.value ? Number(tokenDays.value) : undefined;
+  try {
+    const result = await store.createGuestPassword(days);
+    const expires = result.expiresAt ? new Date(result.expiresAt).toLocaleString() : "长期有效";
+    tokenOut.value = `访客临时密码（只显示这一次，${expires} 到期）：${result.tempPassword}`;
+  } catch (err) {
+    tokenOut.value = `✗ ${(err as Error).message}`;
+  }
+}
+
 async function revokeToken(tokenId: string): Promise<void> {
   try {
     await store.revokeToken(tokenId);
@@ -324,6 +342,7 @@ async function clearLocalLock(): Promise<void> {
       </label>
       <div class="routing-actions">
         <Button id="users-token-create-btn" type="primary" @click="createToken">生成令牌</Button>
+        <Button id="users-guest-password-btn" @click="createGuestPassword">生成访客临时密码</Button>
         <Button
           id="users-token-refresh-btn"
           @click="store.loadTokens(tokenPickerModel).catch((err) => { tokenOut = `✗ ${(err as Error).message}`; })"
@@ -388,3 +407,4 @@ async function clearLocalLock(): Promise<void> {
   </div>
   </AntdvProvider>
 </template>
+

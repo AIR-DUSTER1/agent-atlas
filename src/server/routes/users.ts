@@ -21,7 +21,7 @@ import { writeAudit } from "../audit.js";
 import { clientIp } from "../security/rate-limit.js";
 import { createHash } from "node:crypto";
 import {
-  bumpCredentialEpoch, createManagedUser, createUserToken, isLastActiveAdmin, listUserTokens, listUsers,
+  bumpCredentialEpoch, createGuestPassword, createManagedUser, createUserToken, isLastActiveAdmin, listUserTokens, listUsers,
   resetUserPassword, revokeUserToken, revokeUserTokens, setMustChangePassword,
   setUserRole, setUserStatus, softDeleteUser, validateUsername, type AccountRole,
 } from "../persistence/accounts.js";
@@ -47,6 +47,12 @@ export const updateUserBodySchema = z.object({
   mustChangePassword: z.boolean({ error: "mustChangePassword 必须是布尔值" }).optional(),
 }).passthrough();
 
+export const guestPasswordBodySchema = z.object({
+  expiresInDays: z.number({ error: "expiresInDays 必须是数字" })
+    .positive({ error: "expiresInDays 必须是正数" })
+    .max(3650, { error: "有效期不能超过 3650 天" })
+    .optional(),
+}).passthrough();
 export const createUserTokenBodySchema = z.object({
   label: z.string({ error: "label 必须是文本" }).optional(),
   expiresInDays: z.number({ error: "expiresInDays 必须是数字" })
@@ -157,6 +163,21 @@ export async function handleUpdateUser(req: IncomingMessage, res: ServerResponse
       await setMustChangePassword(targetId, body.mustChangePassword);
     }
     sendJson(res, 200, { ok: true });
+  } catch (err) {
+    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+export async function handleCreateGuestPassword(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+  if (!isPostgresBackend()) { fileModeRejected(res); return; }
+  const body = parsedJsonOf<Record<string, unknown>>(req)!;
+  const days = typeof body.expiresInDays === "number" && Number.isFinite(body.expiresInDays) && body.expiresInDays > 0
+    ? body.expiresInDays
+    : 7;
+  try {
+    const result = await createGuestPassword(id, days);
+    adminActionAudit(req, "user_guest_password_created", { userId: id, expiresAt: result.expiresAt.toISOString() });
+    sendJson(res, 200, { tempPassword: result.tempPassword, expiresAt: result.expiresAt.toISOString(), mustChangePassword: true });
   } catch (err) {
     sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
   }

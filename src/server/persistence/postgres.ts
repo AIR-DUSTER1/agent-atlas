@@ -150,6 +150,7 @@ const MIGRATIONS = [
   { version: 1, name: "multitenant-rls" },
   // 用户体系改造：owner→user 语义迁移 + 登录列（见 002 文件头）
   { version: 2, name: "user-semantics-and-login" },
+  { version: 3, name: "guest-password-expiry" },
 ] as const;
 
 /** 启动前执行；迁移使用 DATABASE_ADMIN_URL，迁移完成后运行时走 DATABASE_URL。 */

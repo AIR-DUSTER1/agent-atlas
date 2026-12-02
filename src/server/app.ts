@@ -69,8 +69,8 @@ import { refreshMcpTools } from "./mcp-refresh.js";
 import { handleCreateBackup, handleListBackups, handleRestoreBackup } from "./routes/backup.js";
 import { restoreBodySchema } from "./routes/backup.js";
 import {
-  createUserBodySchema, createUserTokenBodySchema, handleCreateUser, handleCreateUserToken,
-  handleDeleteUser, handleListUserTokens, handleListUsers, handleResetUserPassword,
+  createUserBodySchema, createUserTokenBodySchema, guestPasswordBodySchema, handleCreateGuestPassword,
+  handleCreateUser, handleCreateUserToken, handleDeleteUser, handleListUserTokens, handleListUsers, handleResetUserPassword,
   handleRevokeUserToken, handleUpdateUser, updateUserBodySchema,
 } from "./routes/users.js";
 import {
@@ -171,6 +171,7 @@ const ADMIN_API_RULES: readonly AdminApiRule[] = [
   { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "users"] },
   { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "users", ":id"] },
   { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "users", ":id", "reset-password"] },
+  { methods: ["POST"], segments: ["api", "users", ":id", "guest-password"] },
   { methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"], segments: ["api", "users", ":id", "tokens"] },
   { methods: ["DELETE"], segments: ["api", "users", ":id", "tokens", ":tokenId"] },
   // 目录选择与远程根：控制面动作
@@ -616,6 +617,7 @@ export function createApp(): Hono<AppEnv> {
   app.patch("/api/users/:id", usersBackendGate, jsonBody(updateUserBodySchema), withBody(async (c) => { await handleUpdateUser(c.env.incoming, c.env.outgoing, c.req.param("id") as string); }));
   app.delete("/api/users/:id", withBody(async (c) => { await handleDeleteUser(c.env.incoming, c.env.outgoing, c.req.param("id") as string); }));
   app.post("/api/users/:id/reset-password", withBody(async (c) => { await handleResetUserPassword(c.env.incoming, c.env.outgoing, c.req.param("id") as string); }));
+  app.post("/api/users/:id/guest-password", usersBackendGate, jsonBody(guestPasswordBodySchema), withBody(async (c) => { await handleCreateGuestPassword(c.env.incoming, c.env.outgoing, c.req.param("id") as string); }));
   app.get("/api/users/:id/tokens", withBody(async (c) => { await handleListUserTokens(c.env.outgoing, c.req.param("id") as string); }));
   app.post("/api/users/:id/tokens", usersBackendGate, jsonBody(createUserTokenBodySchema), withBody(async (c) => { await handleCreateUserToken(c.env.incoming, c.env.outgoing, c.req.param("id") as string); }));
   app.delete("/api/users/:id/tokens/:tokenId", withBody(async (c) => { await handleRevokeUserToken(c.env.incoming, c.env.outgoing, c.req.param("id") as string, c.req.param("tokenId") as string); }));
