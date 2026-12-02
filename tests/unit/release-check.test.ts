@@ -218,25 +218,31 @@ test("发布工程：依赖分类与镜像边界不回退", async () => {
   assert.ok(FORBIDDEN_RUNTIME_PATHS.includes("node_modules/electron"));
   assert.ok(FORBIDDEN_RUNTIME_PATHS.includes(".agents"));
 });
-test("依赖安全：glob 与 minimatch 不得回退到已知漏洞版本", async () => {
+test("依赖安全：glob / minimatch / cross-spawn 不得回退到已知漏洞版本", async () => {
   const pkg = JSON.parse(await readFile("package.json", "utf8")) as {
     overrides?: Record<string, string>;
   };
   assert.ok(pkg.overrides?.glob, "必须用 overrides 固定 glob 修复版本");
   assert.ok(pkg.overrides?.minimatch, "必须用 overrides 固定 minimatch 修复版本");
+  assert.ok(pkg.overrides?.["cross-spawn"], "必须用 overrides 固定 cross-spawn 修复版本");
 
   const lock = JSON.parse(await readFile("package-lock.json", "utf8")) as {
     packages: Record<string, { version?: string }>;
   };
   const globVersion = lock.packages["node_modules/glob"]?.version;
   const minimatchVersion = lock.packages["node_modules/minimatch"]?.version;
+  const crossSpawnVersion = lock.packages["node_modules/cross-spawn"]?.version;
   assert.ok(globVersion, "锁文件必须包含 glob");
   assert.ok(minimatchVersion, "锁文件必须包含 minimatch");
+  assert.ok(crossSpawnVersion, "锁文件必须包含 cross-spawn");
   assert.equal(globVersion, pkg.overrides.glob);
   assert.equal(minimatchVersion, pkg.overrides.minimatch);
+  assert.equal(crossSpawnVersion, pkg.overrides["cross-spawn"]);
   // GHSA-3g3m-2fjr-6pw4：glob 14.0.2 起修复；GHSA-g3hv-75wg-m249：minimatch 11.0.1 起修复。
   assertVersionAtLeast(globVersion, "14.0.2", "glob");
   assertVersionAtLeast(minimatchVersion, "11.0.1", "minimatch");
+  // GHSA-ghv9-86vm-4v8m / CVE-2026-137199：cross-spawn 7.1.0 起修复。
+  assertVersionAtLeast(crossSpawnVersion, "7.1.0", "cross-spawn");
 });
 
 test("main 合并 CI 验收入口与镜像 smoke 路径保持一致", async () => {
