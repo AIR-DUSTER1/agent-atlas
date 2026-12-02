@@ -19,7 +19,7 @@ import {
   bootstrapPasswordFilePath, resolveInitialAdminPassword,
 } from "../../src/server/security/bootstrap-password.js";
 import { isSelfAdminMutation } from "../../src/server/routes/users.js";
-import { unauthenticatedAuthBody } from "../../src/server/routes/auth.js";
+import { isPasswordExpired, unauthenticatedAuthBody } from "../../src/server/routes/auth.js";
 import { isAdminOnlyApi } from "../../src/server/app.js";
 
 test("scrypt 哈希往返：正确密码通过，错误密码拒绝", async () => {
@@ -41,6 +41,13 @@ test("哈希串损坏或算法不符时返回 false，不抛错", async () => {
   assert.equal(await verifyPassword("whatever-pass-1", "bcrypt$garbage"), false);
   assert.equal(await verifyPassword("whatever-pass-1", "scrypt$1$1$1$bad$bad"), false);
   assert.equal(await verifyPassword("whatever-pass-1", ""), false);
+});
+
+test("临时密码：null / 未来时间不过期，过期时间点拒绝", () => {
+  assert.equal(isPasswordExpired(null, 1_000_000), false);
+  assert.equal(isPasswordExpired(undefined, 1_000_000), false);
+  assert.equal(isPasswordExpired(new Date(2_000_000), 1_000_000), false);
+  assert.equal(isPasswordExpired(new Date(1_000_000), 1_000_000), true);
 });
 
 test("密码策略：长度不足 / 与用户名相同被拒，合法通过", () => {
@@ -119,6 +126,9 @@ test("模型供应商与子代理接口按用户作用域开放，用户管理�
   assert.equal(isAdminOnlyApi("/api/subagents", "POST"), false);
   assert.equal(isAdminOnlyApi("/api/subagents/sub-1", "PATCH"), false);
   assert.equal(isAdminOnlyApi("/api/subagents/sub-1", "DELETE"), false);
+  assert.equal(isAdminOnlyApi("/api/users/u-1/guest-password", "POST"), true);
+  assert.equal(isAdminOnlyApi("/api/users/u-1/guest-password", "GET"), false);
+  assert.equal(isAdminOnlyApi("/api/users/u-1/guest-password", "DELETE"), false);
   assert.equal(isAdminOnlyApi("/api/users", "GET"), true);
   assert.equal(isAdminOnlyApi("/api/plugins/browser", "PATCH"), true);
 });

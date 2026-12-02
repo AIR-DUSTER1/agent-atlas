@@ -138,6 +138,18 @@ export async function checkJobLoginStatus(
         await page.goto(probe.url, { waitUntil: "domcontentloaded", timeout: LOGIN_PROBE_TIMEOUT_MS });
         await page.waitForTimeout(LOGIN_PROBE_SETTLE_MS);
         const current = (page.url() ?? "").toLowerCase();
+        // 先判风控：探针撞上安全验证页（BOSS _security_check、EdgeOne 安全验证等）
+        // 时，登录态根本没被检查——既不能算已登录，也不能按「未登录」教模型去
+        // 反复重试（真实事故：登录成功后预检仍报 needsLogin，模型连环重试采集，
+        // 每次导航都在加深风控怀疑）。此时按「blocked」单独返回，让调用方提示
+        // 用户先过验证，而不是重试登录。
+        const verifyHit = await pageBlockedReason(page);
+        if (verifyHit) {
+          result[platform] = false;
+          details.push(`${JOB_PLATFORM_LABELS[platform]}被安全验证拦截（${verifyHit}）：请在「登录窗口/右侧画面」完成验证后重试，不是登录态失效`);
+          await sleep(PLATFORM_GAP_MS);
+          continue;
+        }
         if (!current || !current.includes(SITE_HOST[platform])) {
           loggedIn = false;
         } else {
@@ -248,6 +260,16 @@ export async function withPersistentBrowser<T>(
         timer.unref?.();
       }),
     ]).finally(() => { if (timer) clearTimeout(timer); });
+    // EdgeOne（智联）等风控不只看 UA，还探测 navigator.webdriver 与 window.chrome
+    // 等运行时痕迹 —— 仅靠 --disable-blink-features=AutomationControlled 在无头
+    // 模式下不够（真实事故：验证框点了永远转圈）。启动后对后续所有页面注入
+    // 一次性抹平脚本；不注入任何网络/采集行为，只改指纹可见性。
+    await context.addInitScript(`
+      Object.defineProperty(Navigator.prototype, "webdriver", { get: () => undefined, configurable: true });
+      if (!window.chrome) Object.defineProperty(window, "chrome", { value: { runtime: {} }, configurable: true });
+      Object.defineProperty(Navigator.prototype, "languages", { get: () => ["zh-CN", "zh", "en"], configurable: true });
+      Object.defineProperty(Navigator.prototype, "plugins", { get: () => [1, 2, 3, 4, 5], configurable: true });
+    `).catch(() => {});
     try {
       return await action(context);
     } finally {
