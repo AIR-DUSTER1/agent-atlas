@@ -66,6 +66,23 @@ export function browserDisplayName(executable: string): string {
   return "Chromium";
 }
 
+/**
+ * 求职采集浏览器是否无头：桌面端默认可见窗口；容器 / 无显示服务器的 Linux 自动无头。
+ * 只有无头模式才需要内嵌实时画面 —— 本地有可见窗口时前端不应再嵌一份。
+ */
+export const JOB_BROWSER_HEADLESS = (() => {
+  const configured = process.env.JOB_BROWSER_HEADLESS?.trim();
+  if (configured === "1") return true;
+  if (configured === "0") return false;
+  return process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+})();
+
+/**
+ * 是否需要内嵌实时画面：无头模式天然需要；Docker 部署（BROWSER_USE_CONTAINER=1）
+ * 也一律需要 —— 容器里的窗口用户看不到，即使配了 Xvfb 也一样。
+ */
+export const JOB_EMBEDDED_VIEW = JOB_BROWSER_HEADLESS || process.env.BROWSER_USE_CONTAINER === "1";
+
 /** 容器模式由 Dockerfile/compose 显式设置，不能由桌面端自动推断后关闭沙箱。 */
 export function browserLaunchArgs(extra: readonly string[] = []): string[] {
   const args = [...BASE_BROWSER_ARGS, ...extra];

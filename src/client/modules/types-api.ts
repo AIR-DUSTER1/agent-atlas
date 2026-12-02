@@ -580,6 +580,8 @@ export interface JobState {
   lastRunAt: string;
   profilePresent: boolean;
   platform: string;
+  /** 是否展示内嵌登录/采集画面：仅无头（Docker / 无桌面）为 true。 */
+  embeddedView: boolean;
   error?: string;
 }
 
