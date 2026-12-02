@@ -250,6 +250,16 @@ export async function withPersistentBrowser<T>(
         timer.unref?.();
       }),
     ]).finally(() => { if (timer) clearTimeout(timer); });
+    // EdgeOne（智联）等风控不只看 UA，还探测 navigator.webdriver 与 window.chrome
+    // 等运行时痕迹 —— 仅靠 --disable-blink-features=AutomationControlled 在无头
+    // 模式下不够（真实事故：验证框点了永远转圈）。启动后对后续所有页面注入
+    // 一次性抹平脚本；不注入任何网络/采集行为，只改指纹可见性。
+    await context.addInitScript(`
+      Object.defineProperty(Navigator.prototype, "webdriver", { get: () => undefined, configurable: true });
+      if (!window.chrome) Object.defineProperty(window, "chrome", { value: { runtime: {} }, configurable: true });
+      Object.defineProperty(Navigator.prototype, "languages", { get: () => ["zh-CN", "zh", "en"], configurable: true });
+      Object.defineProperty(Navigator.prototype, "plugins", { get: () => [1, 2, 3, 4, 5], configurable: true });
+    `).catch(() => {});
     try {
       return await action(context);
     } finally {
