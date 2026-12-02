@@ -15,6 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import type { Page } from "playwright-core";
+import { JOB_EMBEDDED_VIEW } from "./browser-runtime.js";
 
 export type JobLivePhase = "login" | "collecting";
 
@@ -32,6 +33,9 @@ export interface JobLiveState {
    *  用时间戳做 v 会让 img 每次轮询都重载（先清空再等加载），右侧画面必然
    *  一直闪烁（真实事故），所以帧去重必须在服务端做。 */
   frameId: number;
+  /** 是否需要内嵌实时画面：仅无头模式（Docker / 无桌面）为 true。
+   *  本地有可见浏览器窗口时前端不弹内嵌面板，也不做截图轮询。 */
+  embedded: boolean;
 }
 
 /** job_progress 的 SSE 事件载荷（与 server/events.ts 的变体保持一致）。 */
@@ -74,7 +78,13 @@ export function setJobLiveThread(threadId: string | null): void {
 }
 
 export function beginJobLive(phase: JobLivePhase, platform: string, message: string): void {
-  live = { phase, platform, collected: 0, message, url: "", startedAt: Date.now(), frameId: 0 };
+  // 新一轮必须清掉上一轮的截图缓存：本地有头模式不做截图，若不清缓存，前端会把
+  // 上一轮登录/采集的最后一帧当成这一轮的「当前画面」展示出来。
+  lastFrame = null;
+  lastFrameHash = null;
+  frameId = 0;
+  lastFrameAdvancedAt = 0;
+  live = { phase, platform, collected: 0, message, url: "", startedAt: Date.now(), frameId: 0, embedded: JOB_EMBEDDED_VIEW };
   publishNow({ phase, platform, message });
 }
 
@@ -142,7 +152,8 @@ const SCREENSHOT_MAX_BYTES = 900_000;
 
 /** 捕获一帧（view 轮询时调用）；失败（导航中/页面跳转/超时）保留上一帧。 */
 async function captureFrame(): Promise<void> {
-  if (!livePage || livePage.isClosed()) return;
+  // 本地有头窗口不截图：可见窗口直接给用户看，截图轮询只会干扰窗口渲染。
+  if (!live || !live.embedded || !livePage || livePage.isClosed()) return;
   try {
     const frame = await livePage.screenshot({
       type: "jpeg",
@@ -165,7 +176,8 @@ async function captureFrame(): Promise<void> {
  */
 export async function pollJobLiveView(): Promise<JobLiveState | null> {
   if (!live) return null;
-  await captureFrame();
+  // 只有无头（Docker）才需要把画面回传给前端；有头模式跳过采样，窗口保持稳定。
+  if (live.embedded) await captureFrame();
   return live ? { ...live, frameId } : null;
 }
 

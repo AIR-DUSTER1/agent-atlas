@@ -33,6 +33,8 @@ const MANUAL_BROWSER_HOME = "https://www.bing.com/";
 const browserDockByChat = new Map<string, string>();
 /** 发起过求职采集/登录的聊天会话；job 源同一时间只有一个服务端 live。 */
 const jobDockByChat = new Set<string>();
+/** 正在探测「这轮是否需要内嵌画面」的会话；进度事件连发时只发一次请求。 */
+const jobNotifyProbeInFlight = new Set<string>();
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 /** 当前可见画面的 Browser Use threadId；null 表示没有可见浏览器。 */
 let dockSessionId: string | null = null;
@@ -65,6 +67,8 @@ interface JobLiveView {
   /** 帧序号：服务端只在画面内容真正变化时递增；不变就不换 img src，
    *  否则 <img> 每次轮询重载（先清空再等加载）会导致画面一直闪烁。 */
   frameId: number;
+  /** 只有无头（Docker）模式需要内嵌画面；本地有可见浏览器窗口时为 false。 */
+  embedded: boolean;
 }
 let jobMode = false;
 let jobIdlePolls = 0;
@@ -258,6 +262,12 @@ async function refreshJobView(): Promise<void> {
       }
       return;
     }
+    if (!data.view.embedded) {
+      // 本地有头模式没有内嵌画面：直接收起，不展示空面板。
+      jobDockByChat.delete(owner);
+      hideDockShell();
+      return;
+    }
     jobIdlePolls = 0;
     showDockShell();
     applyJobView(data.view);
@@ -372,11 +382,29 @@ export function openBrowserDock(sessionId: string, ownerSessionId: string | null
 export function notifyJobLiveProgress(ownerSessionId: string | null = state.currentId): void {
   const owner = normalizeChatSessionId(ownerSessionId);
   if (!owner) return;
-  jobDockByChat.add(owner);
-  if (!sameSession(state.currentId, owner)) return;
+  if (jobDockByChat.has(owner)) {
+    if (jobMode && sameSession(jobBoundSession, owner)) jobIdlePolls = 0;
+    return;
+  }
   if (dockSessionId) return;
   if (jobMode && sameSession(jobBoundSession, owner)) { jobIdlePolls = 0; return; }
-  openJobBrowserDock(owner);
+  if (jobNotifyProbeInFlight.has(owner)) return;
+  jobNotifyProbeInFlight.add(owner);
+  // 先问服务端这一轮是否需要内嵌画面：本地有可见浏览器窗口时不要登记绑定、
+  // 也不要弹一个空面板；后台会话只在确认 embedded 后才记录，切回时才不会闪。
+  void (async () => {
+    try {
+      const data = await api<{ view: JobLiveView | null }>("/api/job/browser/view");
+      if (!data.view?.embedded) return;
+      jobDockByChat.add(owner);
+      if (!sameSession(state.currentId, owner) || dockSessionId) return;
+      openJobBrowserDock(owner);
+    } catch {
+      // 登录/采集尚未登记 live 时忽略；后续进度事件会再触发一次。
+    } finally {
+      jobNotifyProbeInFlight.delete(owner);
+    }
+  })();
 }
 
 /** 打开 job 源画面并开始轮询；只允许显示绑定到当前聊天会话的画面。 */

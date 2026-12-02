@@ -12,7 +12,7 @@
   <img alt="Hono" src="https://img.shields.io/badge/Hono-4.x-E36002">
   <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3.x-42B883">
   <img alt="Vite" src="https://img.shields.io/badge/Vite-6.x-646CFF">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.10.0--beta.8-F59E0B">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.10.0--beta.9-F59E0B">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-2EA043">
 </p>
 
@@ -112,7 +112,7 @@ npm run models
 2. 输入任务，可附加项目文件、本地文件或远程文件夹，也可用 `@` 搜索文件。
 3. 按风险选择权限：只读 / 审批 / 自主 / 自动；长任务可用 `/goal <任务描述>` 连续执行。
 4. 在左下角「设置」管理模型、插件、子代理、记忆与个性化、技能、MCP 和使用统计。
-5. 房产、求职等业务 Agent 提示登录时，按消息里的设置路径完成登录后回复「继续」；求职平台登录窗口内嵌在设置弹窗中，Docker 无头部署也能直接点击、输入手机号和短信验证码。登录态按用户隔离。
+5. 房产、求职等业务 Agent 提示登录时，按消息里的设置路径完成登录后回复「继续」；求职平台登录在本机桌面直接打开可见浏览器窗口，Docker 无头部署则在设置弹窗内嵌实时画面，可点击、输入手机号和短信验证码。登录态按用户隔离。
 6. Browser Use 在独立会话中运行，后台任务会继续执行；切到对应会话即可恢复右侧浏览器画面。切到「用户操作」后，可直接点击 / 双击 / 拖选页面，点击输入框后使用物理键盘和中文输入法输入，画面上会以竖线标出当前输入位置。AI 不会与用户抢焦点：最多等待 3 次，仍无权限就跳过该浏览器步骤，并在结论中写明已完成结果、跳过原因和恢复方式。
 
 ### 房源 Excel 下载契约
@@ -329,15 +329,15 @@ curl -N -X POST http://127.0.0.1:3000/api/chat \
 
 ## 版本与发布
 
-当前为 `0.10.0-beta.8` 开发预览。`package.json.version` 是唯一产品版本源，前端、健康探针、诊断和镜像都使用自动生成的构建身份，不再手工维护日期版本。
+当前为 `0.10.0-beta.9` 开发预览。`package.json.version` 是唯一产品版本源，前端、健康探针、诊断和镜像都使用自动生成的构建身份，不再手工维护日期版本。
 
 ```text
-0.10.0-beta.8 · 构建标识由当前提交自动生成
+0.10.0-beta.9 · 构建标识由当前提交自动生成
 ```
 
 - 每次合并到 `main` 都必须提升版本：beta/rc 线路递增 `N`，alpha 不得直接进入 `main`。
 - `0.7.x` 是同一功能线的小功能点/修复；`0.x.0` 是新的大功能组，可能包含破坏性调整；`x.0.0` 才是正式主版本。
-- 当前阶段不创建 Git tag；达到发布条件后使用 `v0.10.0-beta.8` 形式。
+- 当前阶段不创建 Git tag；达到发布条件后使用 `v0.10.0-beta.9` 形式。
 - `/healthz`、`/readyz` 与 `/api/version` 会返回版本、渠道、提交和 buildId。
 - 生产镜像使用不可变 digest，不使用 `latest`。
 - 版本规则由 `npm run version:check` 与 `npm run version:main-guard` 执行；开发规范维护在 `.plans/development-docs/versioning.md`（不提交）。

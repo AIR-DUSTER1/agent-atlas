@@ -297,6 +297,12 @@ export async function handleAuthLogout(req: IncomingMessage, res: ServerResponse
 /** 登录门禁状态缓存清除钩子：测试与改密流程使用。 */
 export { resetAccountLocksForTests };
 
+/** 判断密码是否已过期；null 表示长期凭证不过期。 */
+export function isPasswordExpired(expiresAt: string | Date | null | undefined, now = Date.now()): boolean {
+  if (expiresAt == null) return false;
+  return new Date(expiresAt).getTime() <= now;
+}
+
 function loginRejected(res: ServerResponse, username: string, req: IncomingMessage, message: string): void {
   const account = recordAccountFailure(username, ipTag(clientIp(req)));
   const decision = recordFailure(req);
@@ -392,6 +398,10 @@ export async function handlePasswordLogin(req: IncomingMessage, res: ServerRespo
   // 用户不存在 / 已禁用 / 未设密码：统一话术 + 统一计失败，不给枚举面。
   if (!row || row.status !== "active" || !row.password_hash) {
     loginRejected(res, username, req, "用户名或密码不正确");
+    return;
+  }
+  if (isPasswordExpired(row.password_expires_at)) {
+    loginRejected(res, username, req, "临时密码已过期，请联系管理员重新生成");
     return;
   }
   if (!(await verifyPassword(password, row.password_hash))) {
@@ -732,3 +742,6 @@ export async function handleClearLocalLock(req: IncomingMessage, res: ServerResp
   writeAudit("local_lock_cleared", { ip: ipTag(clientIp(req)) });
   writeJson(res, 200, { ok: true, enabled: false });
 }
+
+
+

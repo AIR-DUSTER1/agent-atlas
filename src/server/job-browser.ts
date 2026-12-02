@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
-import { browserDisplayName, browserLaunchArgs, findBrowserExecutable } from "./browser-runtime.js";
+import { JOB_BROWSER_HEADLESS, browserDisplayName, browserLaunchArgs, findBrowserExecutable } from "./browser-runtime.js";
 import { parseNativeCard, parseZhilianRecords, readZhilianVueRecords } from "./job-cards.js";
 import { inferCardCandidates, normalizeSelector, readCandidateCards, readCardsFromSelector, type RawJobCard } from "./job-dom.js";
 import { loadJobSelectorRuntime, type JobSelectorRuntime } from "./job-selectors.js";
@@ -34,16 +34,11 @@ const COOL_DELAY_MS = 7_000;
 const PLATFORM_GAP_MS = 4_000;
 const DETAIL_TEXT_LIMIT = 20_000;
 const LOGIN_TIMEOUT_MS = 4 * 60_000 + 30_000;
-/** 求职浏览器视口；登录窗口的点击坐标按这个尺寸从截图换算，改动需同步前端。 */
+/** 求职浏览器视口；无头模式的截图与点击坐标按这个尺寸换算，改动需同步前端。 */
 const JOB_BROWSER_VIEWPORT = { width: 1400, height: 900 } as const;
 const USER_ACTION_SETTLE_MS = 450;
-/** 桌面端默认可见；无显示服务器的 Linux/容器自动转无头，避免直接启动失败。 */
-export const JOB_HEADLESS = (() => {
-  const configured = process.env.JOB_BROWSER_HEADLESS?.trim();
-  if (configured === "1") return true;
-  if (configured === "0") return false;
-  return process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
-})();
+/** 保留旧导出名，判定逻辑统一在 browser-runtime（前端内嵌画面开关同源）。 */
+export const JOB_HEADLESS = JOB_BROWSER_HEADLESS;
 
 let operationQueue: Promise<unknown> = Promise.resolve();
 let lastNavigationAt = 0;
@@ -237,7 +232,10 @@ export async function withPersistentBrowser<T>(
         executablePath: executable,
         headless,
         locale: "zh-CN",
-        viewport: JOB_BROWSER_VIEWPORT,
+        // 无头容器用固定视口保证截图与点击坐标一致；桌面可见窗口用原生窗口尺寸，
+        // 不能把 1400×900 的模拟视口套进用户最大化后的窗口（页面内缩 + 右侧留白，
+        // 也是窗口反复「内缩-恢复」的视觉来源）。
+        viewport: headless ? JOB_BROWSER_VIEWPORT : null,
         acceptDownloads: false,
         args: browserLaunchArgs(["--disable-blink-features=AutomationControlled"]),
         timeout: BROWSER_LAUNCH_TIMEOUT_MS,
@@ -311,7 +309,11 @@ export async function navigateJobLivePage(rawUrl: string): Promise<string> {
 export async function operateJobLivePage(input: BrowserUserAction): Promise<void> {
   const page = getJobLivePage();
   if (!page) throw new Error("当前没有正在进行的登录或采集，无法操作浏览器");
-  await applyBrowserUserAction(page, input, JOB_BROWSER_VIEWPORT);
+  // 无头模式固定视口；有头窗口尺寸由用户决定，坐标校验必须用真实视口，
+  // 否则本地把窗口放大/缩小后所有点击都会被判「超出画面范围」。
+  const viewport = page.viewportSize()
+    ?? await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  await applyBrowserUserAction(page, input, viewport);
   updateJobLive({ message: "正在接收手动操作" });
   await sleep(USER_ACTION_SETTLE_MS);
 }

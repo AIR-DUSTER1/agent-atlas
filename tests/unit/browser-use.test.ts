@@ -309,6 +309,16 @@ test("Docker 登录：求职登录窗口内嵌实时画面与手动操作接线"
   assert.match(routes, /handleJobBrowserOperate/);
   assert.match(routes, /jobOperateBodySchema/);
   assert.match(app, /jsonBody\(jobOperateBodySchema\)/);
+  // 本地有可见浏览器窗口时不显示内嵌面板（只在无头 / Docker 模式出现）：
+  // 设置页登录窗口、右侧 job 画面、登录动作的即时唤起三处必须同源门控。
+  assert.match(panel, /store\.job\?\.embeddedView === true/);
+  assert.match(panel, /v-if="loginLiveVisible"/);
+  const [dock, jobStore] = await Promise.all([
+    readFile("src/client/views/browser/browser-use.ts", "utf8"),
+    readFile("src/client/stores/job/job.ts", "utf8"),
+  ]);
+  assert.match(dock, /!data\.view\.embedded/);
+  assert.match(jobStore, /if \(this\.job\?\.embeddedView\)/);
   // 没有 live 页面时给中文提示，而不是 TypeError
   await assert.rejects(() => operateJobLivePage({ action: "clear" }), /没有正在进行的登录或采集/);
 });
