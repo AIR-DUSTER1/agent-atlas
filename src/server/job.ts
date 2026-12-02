@@ -8,6 +8,7 @@ import { promises as fsp } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readConfig, mergeConfig } from "./config-store.js";
+import { JOB_EMBEDDED_VIEW } from "./browser-runtime.js";
 import { writeJobHtmlReport } from "./job-html.js";
 import { writeJobWorkbook } from "./job-workbook.js";
 import { collectNativeJobs, currentJobBrowserProfileDir, enrichNativeJobs, getJobBrowserInfo, loginNativeJob } from "./job-browser.js";
@@ -102,6 +103,8 @@ export interface JobStatus {
   lastRunAt: string;
   profilePresent: boolean;
   platform: string;
+  /** 是否需要内嵌登录/采集画面：仅无头（Docker / 无桌面）为 true。 */
+  embeddedView: boolean;
   error?: string;
 }
 
@@ -125,6 +128,7 @@ export async function getJobPublic(): Promise<JobStatus> {
     lastRunAt: manifest?.fetchedAt ?? "",
     profilePresent,
     platform: process.platform,
+    embeddedView: JOB_EMBEDDED_VIEW,
   };
 }
 

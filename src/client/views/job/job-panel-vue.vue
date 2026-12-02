@@ -89,8 +89,9 @@ const LOGIN_METHOD_HINT: Record<string, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// 登录窗口：Docker 无显示服务器时登录浏览器是无头的，必须把实时画面嵌进弹窗
-// 才能填手机号/短信验证码。轮询只在登录请求进行中开启（loggingInPlatform）。
+// 登录窗口：仅 Docker / 无显示服务器（无头）时把实时画面嵌进弹窗，供用户填手机号
+// 和短信验证码；本地有桌面时直接弹可见浏览器窗口，不嵌面板。轮询只在登录请求
+// 进行中且内嵌生效时开启（embeddedViewEnabled + loggingInPlatform）。
 // 画面点击/输入复用 Browser Use 的共享组合式函数，坐标按 1400×900 视口换算。
 // ---------------------------------------------------------------------------
 interface JobLoginLiveView {
@@ -104,7 +105,9 @@ interface JobLoginLiveView {
 const loginLive = ref<JobLoginLiveView | null>(null);
 let loginPollTimer: ReturnType<typeof setInterval> | null = null;
 
-const loginLiveVisible = computed(() => Boolean(store.loggingInPlatform));
+/** 内嵌登录窗口只在无头（Docker）模式出现：本地有可见浏览器窗口，无需再嵌一份。 */
+const embeddedViewEnabled = computed(() => store.job?.embeddedView === true);
+const loginLiveVisible = computed(() => embeddedViewEnabled.value && Boolean(store.loggingInPlatform));
 const loginLiveMessage = computed(() => loginLive.value?.message || "正在打开登录页…");
 const loginShotTarget = computed(() => {
   const view = loginLive.value;
@@ -134,8 +137,8 @@ function startLoginWatch(): void {
   loginPollTimer = setInterval(() => { void refreshLoginLive(); }, 1_200);
 }
 
-watch(() => store.loggingInPlatform, (platform) => {
-  if (platform) startLoginWatch();
+watch(loginLiveVisible, (visible) => {
+  if (visible) startLoginWatch();
   else stopLoginWatch();
 });
 onUnmounted(stopLoginWatch);

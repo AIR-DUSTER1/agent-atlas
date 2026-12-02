@@ -99,6 +99,27 @@ test("动画页节流：帧内容每轮都变时 frameId 至少间隔 800ms 才�
   assert.equal(absorbJobFrame(frame(2), now + 5_000), 3, "与已推进的 frame(3) 不同即算真实变化");
 });
 
+test("内嵌画面只在无头模式出现：有头本地窗口不截图、不弹内嵌面板", async () => {
+  // 真实反馈：本地打开外部 Chrome 登录时，内嵌画面仍每 1.2s 截图轮询，可见窗口
+  // 反复内缩-恢复；桌面端本就有可见窗口，不该再嵌一份、更不该对它截图。
+  resetJobLiveForTest();
+  beginJobLive("login", "智联招聘", "等待扫码/登录中");
+  const live = getJobLiveState();
+  assert.equal(typeof live?.embedded, "boolean", "view 必须声明本轮是否需要内嵌画面");
+  endJobLive("测试结束");
+
+  const [jobLive, jobBrowser, jobStatus] = await Promise.all([
+    readFile(new URL("../../src/server/job-live.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../src/server/job-browser.ts", import.meta.url), "utf8"),
+    readFile(new URL("../../src/server/job.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(jobLive, /embedded: JOB_EMBEDDED_VIEW/, "内嵌开关必须与无头/容器判定同源");
+  assert.match(jobLive, /if \(live\.embedded\) await captureFrame\(\)/, "有头模式不得做截图轮询");
+  assert.match(jobLive, /!live \|\| !live\.embedded \|\| !livePage/, "截图入口自身也要兜底");
+  assert.match(jobBrowser, /viewport: headless \? JOB_BROWSER_VIEWPORT : null/, "有头窗口必须用原生尺寸，不能套模拟视口");
+  assert.match(jobStatus, /embeddedView: JOB_EMBEDDED_VIEW/, "状态接口要暴露内嵌画面开关");
+});
+
 test("采集启动链路的超时与进度契约（防挂死/防空白画面）", async () => {
   // 真实事故：容器内 Chrome 冷启动卡住 → launchPersistentContext 无 timeout 无限等，
   // 预检进不去、画面一帧没有、job_collect 永不返回，最后反代断成 network error。
