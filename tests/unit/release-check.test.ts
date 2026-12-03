@@ -166,7 +166,7 @@ test("发布工程：依赖分类与镜像边界不回退", async () => {
   assert.doesNotMatch(dockerfile, /src\/server\/public\/styles\/ui\.css/);
   assert.match(dockerfile, /AS builder/);
   assert.match(dockerfile, /AS production-deps/);
-  assert.match(dockerfile, /npm ci --omit=dev --omit=optional --ignore-scripts/, "生产依赖必须排除 optional peer，防止 Vue/TypeScript 回流");
+  assert.match(dockerfile, /npm ci[^\n]*--omit=dev --omit=optional --ignore-scripts/, "生产依赖必须排除 optional peer，防止 Vue/TypeScript 回流");
   assert.match(dockerfile, /COPY --from=builder[^\n]*@esbuild\/linux-x64/, "运行镜像必须回填 tsx 所需的 esbuild 平台二进制");
   assert.match(dockerfile, /AS runtime-base/);
   assert.match(dockerfile, /AS runtime/);
