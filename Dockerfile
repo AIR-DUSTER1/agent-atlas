@@ -9,7 +9,7 @@
 ARG NODE_IMAGE=node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e78d20eefb199224a4d8e33d8
 # 国内构建优先：npm 通过 npmmirror 拉包，apt 通过阿里云镜像拉系统包
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-ARG APT_MIRROR=https://mirrors.aliyun.com
+ARG APT_MIRROR=http://mirrors.aliyun.com
 
 FROM ${NODE_IMAGE} AS builder
 ARG GIT_COMMIT=unknown
@@ -17,7 +17,7 @@ ARG BUILD_TIME=unknown
 ARG RELEASE_CHANNEL=dev
 # ARG 只在声明它的 stage 内可见：FROM 前的声明只供 FROM 替换，RUN 里要重声明才能继承默认值。
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-ARG APT_MIRROR=https://mirrors.aliyun.com
+ARG APT_MIRROR=http://mirrors.aliyun.com
 WORKDIR /app
 # npm 缓存指向 /tmp 并在层内清理，避免残留在镜像层的 $HOME/.npm
 ENV npm_config_cache=/tmp/npm-cache
@@ -34,7 +34,7 @@ RUN npm run typecheck \
 
 FROM ${NODE_IMAGE} AS production-deps
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-ARG APT_MIRROR=https://mirrors.aliyun.com
+ARG APT_MIRROR=http://mirrors.aliyun.com
 WORKDIR /app
 # 同 builder：npm 缓存指向 /tmp 并在层内清理，node_modules 是层内唯一保留物
 ENV npm_config_cache=/tmp/npm-cache
@@ -50,7 +50,7 @@ COPY --from=builder --chown=node:node /app/node_modules/@esbuild/linux-x64 ./nod
 # 构建会失败并提示更新 CHROME_LINUX_SHA256，避免静默漂移。
 FROM ${NODE_IMAGE} AS browser
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-ARG APT_MIRROR=https://mirrors.aliyun.com
+ARG APT_MIRROR=http://mirrors.aliyun.com
 ARG CHROME_LINUX_BASE_URL=https://cdn.npmmirror.com/binaries/chrome-for-testing
 ARG CHROME_LINUX_FALLBACK_URL=https://storage.googleapis.com/chrome-for-testing-public
 # 完整 Chromium（非 headless-shell）：headless-shell 的 UA 报 HeadlessChrome 且缺
@@ -65,7 +65,7 @@ COPY --from=production-deps /app/node_modules/playwright-core/browsers.json ./br
 # 国内镜像：替换 Debian 官方源为阿里云镜像源，加速浏览器依赖安装
 RUN \
   set -eu; \
-    mirror="${APT_MIRROR:-https://mirrors.aliyun.com}"; \
+    mirror="${APT_MIRROR:-http://mirrors.aliyun.com}"; \
     if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i "s|https\?://[^ ]*\\(/debian-security\\)|${mirror}\1|g" /etc/apt/sources.list.d/debian.sources; \
       sed -i "s|http://deb.debian.org|${mirror}|g; s|https://deb.debian.org|${mirror}|g" /etc/apt/sources.list.d/debian.sources; \
@@ -166,12 +166,12 @@ FROM runtime-base AS minimal
 # apt 刻意不锁包版本：Debian point release 后旧版本包会从镜像源下架，锁死版本反而会在
 # 安全更新后构建失败；可复现性由基础镜像 digest 与浏览器 SHA256 兜底。
 FROM runtime-base AS runtime
-ARG APT_MIRROR=https://mirrors.aliyun.com
+ARG APT_MIRROR=http://mirrors.aliyun.com
 USER root
 # 国内镜像：runtime 阶段同样替换系统源，安装 Chromium 运行库走阿里云
 RUN \
   set -eu; \
-    mirror="${APT_MIRROR:-https://mirrors.aliyun.com}"; \
+    mirror="${APT_MIRROR:-http://mirrors.aliyun.com}"; \
     if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i "s|https\?://[^ ]*\\(/debian-security\\)|${mirror}\1|g" /etc/apt/sources.list.d/debian.sources; \
       sed -i "s|http://deb.debian.org|${mirror}|g; s|https://deb.debian.org|${mirror}|g" /etc/apt/sources.list.d/debian.sources; \
