@@ -3,7 +3,7 @@
  * ============================================================
  * 普通模式最多三次回炉；连续模式以任务完成为目标，并保留空转熔断和计划步态守卫。
  */
-import type { AIMessage } from "@langchain/core/messages";
+import { AIMessage } from "@langchain/core/messages";
 import {
   finalizeWorkflowPlan,
   settleReviewPassedPlan,
@@ -22,6 +22,11 @@ import { parseReviewResult } from "../parsing.js";
 import { latestTurnToolBlocker, type ToolUserActionBlocker } from "../../turn-stop.js";
 import type { WorkflowRuntime } from "../runtime.js";
 import type { WorkflowStateType } from "../state.js";
+
+/** 反思重试后可用的工具结果汇总文案：模型连续空回答时兜底给用户一个可读结果。 */
+function synthesizeResultNotice(results: string): string {
+  return `工具执行已完成，结果如下：\n${results}\n\n（模型本轮没有生成正文，系统已根据工具结果直接汇总。）`;
+}
 
 /**
  * 回答是否已经把「需要用户先处理」的阻塞讲清楚。
@@ -122,6 +127,30 @@ export function createReviewNode(runtime: WorkflowRuntime) {
     const previousAnswer = previousAnswerThisTurn(state.messages);
     if (previousAnswer && normalizeAnswerText(previousAnswer) === normalizeAnswerText(answer)) {
       return {
+        reviewFeedback: "",
+        reviewAttempts: attempts + 1,
+        ...bookkeeping,
+        ...(plan ? { workflowPlan: finishPlan(unfinishedPlanSteps.length ? "failed" : "completed") } : {}),
+      };
+    }
+    // 模型已调用工具但最终给空回答：反思原本可能直接放行，UI 只显示「本轮没有生成
+    // 可显示的回答」。这里在反思前先兜底——先让模型补一句结论；达到上限仍空时
+    // 直接从最近工具结果合成可读正文，保证普通/API 调用方都能拿到最终回答。
+    const toolResults = recentToolResults(state.messages).trim();
+    if (!answer.trim()) {
+      const synthesized = toolResults ? synthesizeResultNotice(toolResults) : "";
+      if (attempts < cap) {
+        return {
+          reviewFeedback: synthesized
+            ? "你上一轮已经调用工具并拿到结果，但还没有给出最终回答。请基于最近工具结果用中文给用户完整结论，不要留空。"
+            : "你还没有给出最终回答，请直接回答用户的问题，不要留空。",
+          reviewAttempts: attempts + 1,
+          ...bookkeeping,
+        };
+      }
+      const fallbackText = synthesized || "抱歉，本轮模型没有生成有效回答，请重新描述需求或稍后再试。";
+      return {
+        messages: [new AIMessage(fallbackText)],
         reviewFeedback: "",
         reviewAttempts: attempts + 1,
         ...bookkeeping,
