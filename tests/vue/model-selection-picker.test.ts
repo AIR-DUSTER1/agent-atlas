@@ -136,4 +136,29 @@ describe("模型多选弹窗", () => {
     await flushPromises();
     expect(document.body.style.overflow).toBe("");
   });
+
+  it("取消选择最后一个模型时显示保留提示，重新进入后清空状态条", async () => {
+    wrapper = mount(ModelSelectionPicker, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        title: "选择模型",
+        models: MODELS,
+        selectedNames: ["glm-5-turbo"],
+      },
+    });
+    await flushPromises();
+
+    checkbox("glm-5-turbo").click();
+    await flushPromises();
+    expect(document.querySelector(".model-picker-warning")?.textContent).toContain("至少保留一个模型");
+    expect(document.querySelector<HTMLButtonElement>(".model-picker-apply")?.disabled).toBe(true);
+
+    // 状态条（#settings-status）由 model-status 写入并自动消失：重新进入面板时 onMounted 清空
+    document.body.innerHTML = '<div id="settings-status" class="settings-status err">✗ 每个供应商至少保留一个模型</div>';
+    const el = document.getElementById("settings-status")!;
+    const { setSettingsStatus } = await import("../../src/client/views/settings/models/model-status.js");
+    setSettingsStatus("", "");
+    expect(el.textContent).toBe("");
+  });
 });

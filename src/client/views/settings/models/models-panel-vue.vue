@@ -257,7 +257,9 @@ async function activateEditingModel(): Promise<void> {
 }
 
 onMounted(() => {
-  // 进入分区时同步配置并确保有选中供应商（首次进入优先「启用中」）
+  // 进入分区时同步配置并确保有选中供应商（首次进入优先「启用中」）；
+  // 同时清掉上一次会话遗留的状态条（比如「至少保留一个模型」），重新进来不残留。
+  setSettingsStatus("", "");
   store.syncConfig(null);
   store.ensureSelection();
   void import("../../../core/api.js").then(async ({ api }) => {
