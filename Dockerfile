@@ -41,10 +41,15 @@ ENV npm_config_cache=/tmp/npm-cache
 COPY package.json package-lock.json ./
 # LangGraph SDK 将 Vue 声明为可选 peer；显式省略 optional，避免 devOptional 的 Vue/TypeScript
 # 被 npm 自动补进完全不需要前端运行时的服务端镜像。
-RUN npm ci --registry=${NPM_REGISTRY} --omit=dev --omit=optional --ignore-scripts && rm -rf /tmp/npm-cache
-# omit=optional 会移除 esbuild 的平台二进制，但运行期 tsx 仍需要它；只从完整 builder
-# 回填当前构建平台包，避免重新安装 Vue/TypeScript 这类仅前端使用的 optional peer。
-COPY --from=builder --chown=node:node /app/node_modules/@esbuild/linux-x64 ./node_modules/@esbuild/linux-x64
+# omit=optional 会连同 esbuild 的 linux-x64 平台二进制一并排除，但运行期 tsx 仍需要它，
+# 而该平台包只是纯二进制目录（package.json 无 scripts），可直接从 npmmirror 拉 tarball
+# 解包到 node_modules/@esbuild/linux-x64。这会取消 COPY --from=builder 的依赖，让
+# production-deps 与 builder 完全并行，拉直镜像构建关键路径。
+RUN npm ci --registry=${NPM_REGISTRY} --omit=dev --omit=optional --ignore-scripts \
+ && mkdir -p ./node_modules/@esbuild/linux-x64 \
+ && npm pack --pack-destination /tmp/esbuild-fix --registry=${NPM_REGISTRY} @esbuild/linux-x64@0.28.2 \
+ && tar -xzf /tmp/esbuild-fix/esbuild-linux-x64-0.28.2.tgz --strip-components=1 -C ./node_modules/@esbuild/linux-x64 \
+ && rm -rf /tmp/esbuild-fix /tmp/npm-cache
 
 # 浏览器版本从 playwright-core/browsers.json 读取；升级 Playwright 后若校验和不匹配，
 # 构建会失败并提示更新 CHROME_LINUX_SHA256，避免静默漂移。

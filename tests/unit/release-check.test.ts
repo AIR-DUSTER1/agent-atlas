@@ -167,7 +167,8 @@ test("发布工程：依赖分类与镜像边界不回退", async () => {
   assert.match(dockerfile, /AS builder/);
   assert.match(dockerfile, /AS production-deps/);
   assert.match(dockerfile, /npm ci[^\n]*--omit=dev --omit=optional --ignore-scripts/, "生产依赖必须排除 optional peer，防止 Vue/TypeScript 回流");
-  assert.match(dockerfile, /COPY --from=builder[^\n]*@esbuild\/linux-x64/, "运行镜像必须回填 tsx 所需的 esbuild 平台二进制");
+  assert.match(dockerfile, /npm pack[^\n]*@esbuild\/linux-x64@0\.28\.2/, "esbuild 平台二进制由 production-deps 自身 npm pack 拉取，避免 COPY from=builder 造成串行依赖");
+  assert.doesNotMatch(dockerfile, /COPY --from=builder[^\n]*@esbuild\/linux-x64/, "禁止 COPY builder 的 esbuild 二进制，否则 production-deps 被 builder 串行拖住");
   assert.match(dockerfile, /AS runtime-base/);
   assert.match(dockerfile, /AS runtime/);
   assert.match(dockerfile, /AS minimal/);
