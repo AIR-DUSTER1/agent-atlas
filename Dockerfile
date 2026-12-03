@@ -7,6 +7,9 @@
 # 浏览器二进制并安装最小运行库。minimal target 不包含浏览器，适合关闭 Browser Use。
 
 ARG NODE_IMAGE=node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e78d20eefb199224a4d8e33d8
+# 国内构建优先：npm 通过 npmmirror 拉包，apt 通过阿里云镜像拉系统包
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG APT_MIRROR=https://mirrors.aliyun.com
 
 FROM ${NODE_IMAGE} AS builder
 ARG GIT_COMMIT=unknown
@@ -16,7 +19,7 @@ WORKDIR /app
 # npm 缓存指向 /tmp 并在层内清理，避免残留在镜像层的 $HOME/.npm
 ENV npm_config_cache=/tmp/npm-cache
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts && rm -rf /tmp/npm-cache
+RUN npm ci --registry=${NPM_REGISTRY} --ignore-scripts && rm -rf /tmp/npm-cache
 COPY tsconfig.json tsconfig.client.json tsconfig.desktop.json vite.config.ts ./
 COPY src ./src
 COPY scripts ./scripts
@@ -33,7 +36,7 @@ ENV npm_config_cache=/tmp/npm-cache
 COPY package.json package-lock.json ./
 # LangGraph SDK 将 Vue 声明为可选 peer；显式省略 optional，避免 devOptional 的 Vue/TypeScript
 # 被 npm 自动补进完全不需要前端运行时的服务端镜像。
-RUN npm ci --omit=dev --omit=optional --ignore-scripts && rm -rf /tmp/npm-cache
+RUN npm ci --registry=${NPM_REGISTRY} --omit=dev --omit=optional --ignore-scripts && rm -rf /tmp/npm-cache
 # omit=optional 会移除 esbuild 的平台二进制，但运行期 tsx 仍需要它；只从完整 builder
 # 回填当前构建平台包，避免重新安装 Vue/TypeScript 这类仅前端使用的 optional peer。
 COPY --from=builder --chown=node:node /app/node_modules/@esbuild/linux-x64 ./node_modules/@esbuild/linux-x64
@@ -52,7 +55,18 @@ ARG CHROME_LINUX_SHA256=43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad711
 ARG TARGETPLATFORM
 WORKDIR /tmp/browser
 COPY --from=production-deps /app/node_modules/playwright-core/browsers.json ./browsers.json
-RUN apt-get update \
+# 国内镜像：替换 Debian 官方源为阿里云镜像源，加速浏览器依赖安装
+RUN \
+  set -eu; \
+    mirror="${APT_MIRROR:-https://mirrors.aliyun.com}"; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|https\?://[^ ]*\\(/debian-security\\)|${mirror}\1|g" /etc/apt/sources.list.d/debian.sources; \
+      sed -i "s|http://deb.debian.org|${mirror}|g; s|https://deb.debian.org|${mirror}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    if [ -f /etc/apt/sources.list ]; then \
+      sed -i "s|http://deb.debian.org|${mirror}|g; s|https://deb.debian.org|${mirror}|g; s|http://security.debian.org|${mirror}/debian-security|g; s|https://security.debian.org|${mirror}/debian-security|g" /etc/apt/sources.list; \
+    fi; \
+    apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 # 不用断点续传：部分 CDN 对 302 跳转后的 Range 请求行为不一致，续传易得到损坏的
@@ -146,7 +160,18 @@ FROM runtime-base AS minimal
 # 安全更新后构建失败；可复现性由基础镜像 digest 与浏览器 SHA256 兜底。
 FROM runtime-base AS runtime
 USER root
-RUN apt-get update \
+# 国内镜像：runtime 阶段同样替换系统源，安装 Chromium 运行库走阿里云
+RUN \
+  set -eu; \
+    mirror="${APT_MIRROR:-https://mirrors.aliyun.com}"; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|https\?://[^ ]*\\(/debian-security\\)|${mirror}\1|g" /etc/apt/sources.list.d/debian.sources; \
+      sed -i "s|http://deb.debian.org|${mirror}|g; s|https://deb.debian.org|${mirror}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    if [ -f /etc/apt/sources.list ]; then \
+      sed -i "s|http://deb.debian.org|${mirror}|g; s|https://deb.debian.org|${mirror}|g; s|http://security.debian.org|${mirror}/debian-security|g; s|https://security.debian.org|${mirror}/debian-security|g" /etc/apt/sources.list; \
+    fi; \
+    apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       fonts-wqy-microhei \
       libasound2 \
