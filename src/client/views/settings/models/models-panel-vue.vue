@@ -351,7 +351,7 @@ onMounted(() => {
                 <i class="ui-icon" :data-icon="m.active ? 'CircleCheck' : 'Circle'" aria-hidden="true"></i>
               </Button>
               <div class="m-info">
-                <div class="m-name">{{ m.modality === "vision" ? "🖼 " : "" }}{{ m.displayName || m.name }}</div>
+                <div class="m-name"><i v-if="m.modality === &quot;vision&quot;" class="ui-icon m-vision-icon" data-icon="Images" aria-hidden="true"></i><span>{{ m.displayName || m.name }}</span></div>
                 <div class="m-detail">{{ modelDetail(m) }}</div>
               </div>
               <div class="m-actions">
