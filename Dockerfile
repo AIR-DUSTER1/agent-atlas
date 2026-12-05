@@ -45,10 +45,13 @@ COPY package.json package-lock.json ./
 # 而该平台包只是纯二进制目录（package.json 无 scripts），可直接从 npmmirror 拉 tarball
 # 解包到 node_modules/@esbuild/linux-x64。这会取消 COPY --from=builder 的依赖，让
 # production-deps 与 builder 完全并行，拉直镜像构建关键路径。
+# npm pack 不会自动创建 --pack-destination 目录，不先 mkdir 会 ENOENT 打挂本层（真实事故）；
+# 解包后 test -x 兜底可执行位，避免拖到容器启动、tsx 首次加载时才暴露。
 RUN npm ci --registry=${NPM_REGISTRY} --omit=dev --omit=optional --ignore-scripts \
- && mkdir -p ./node_modules/@esbuild/linux-x64 \
+ && mkdir -p ./node_modules/@esbuild/linux-x64 /tmp/esbuild-fix \
  && npm pack --pack-destination /tmp/esbuild-fix --registry=${NPM_REGISTRY} @esbuild/linux-x64@0.28.2 \
  && tar -xzf /tmp/esbuild-fix/esbuild-linux-x64-0.28.2.tgz --strip-components=1 -C ./node_modules/@esbuild/linux-x64 \
+ && test -x ./node_modules/@esbuild/linux-x64/bin/esbuild \
  && rm -rf /tmp/esbuild-fix /tmp/npm-cache
 
 # 浏览器版本从 playwright-core/browsers.json 读取；升级 Playwright 后若校验和不匹配，

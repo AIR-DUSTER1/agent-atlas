@@ -169,6 +169,17 @@ test("发布工程：依赖分类与镜像边界不回退", async () => {
   assert.match(dockerfile, /npm ci[^\n]*--omit=dev --omit=optional --ignore-scripts/, "生产依赖必须排除 optional peer，防止 Vue/TypeScript 回流");
   assert.match(dockerfile, /npm pack[^\n]*@esbuild\/linux-x64@0\.28\.2/, "esbuild 平台二进制由 production-deps 自身 npm pack 拉取，避免 COPY from=builder 造成串行依赖");
   assert.doesNotMatch(dockerfile, /COPY --from=builder[^\n]*@esbuild\/linux-x64/, "禁止 COPY builder 的 esbuild 二进制，否则 production-deps 被 builder 串行拖住");
+  // npm pack 不会自动创建 --pack-destination 目录：不先 mkdir 会 ENOENT 直接打挂 production-deps
+  // （真实事故）。守卫同一 RUN 内 mkdir 必须先于 npm pack，且解包后校验可执行位。
+  const packIndex = dockerfile.indexOf("npm pack --pack-destination");
+  const packDir = packIndex >= 0 ? /--pack-destination (\S+)/.exec(dockerfile.slice(packIndex))?.[1] : undefined;
+  assert.ok(packDir, "npm pack 必须显式指定 --pack-destination，避免 tarball 落到 /app 污染层");
+  const packRun = dockerfile.slice(dockerfile.lastIndexOf("\nRUN ", packIndex), packIndex);
+  assert.ok(
+    packRun.split("\n").some((line) => line.includes("mkdir -p") && line.includes(packDir!)),
+    `npm pack 不会自动创建目标目录，必须在同一 RUN 内先 mkdir -p ${packDir}（ENOENT 真实事故）`,
+  );
+  assert.match(dockerfile, /test -x \.\/node_modules\/@esbuild\/linux-x64\/bin\/esbuild/, "解包后必须校验 esbuild 可执行位，避免拖到容器启动才暴露");
   assert.match(dockerfile, /AS runtime-base/);
   assert.match(dockerfile, /AS runtime/);
   assert.match(dockerfile, /AS minimal/);
