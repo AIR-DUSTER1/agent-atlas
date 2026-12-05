@@ -55,6 +55,9 @@
 .provider-nav-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .provider-nav-url { margin-top: 2px; font-size: 10px; color: var(--text-3); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .provider-nav-count { flex: none; font-size: 10px; color: var(--text-3); }
+/* 左栏供应商多时限制高度内滚，避免把右栏详情顶得很长；整块仍在设置页里滚动 */
+.provider-picker { position: sticky; top: 0; align-self: start; }
+
 .provider-panel { padding: 16px; }
 .provider-empty {
   min-height: 330px;

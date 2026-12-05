@@ -257,7 +257,9 @@ async function activateEditingModel(): Promise<void> {
 }
 
 onMounted(() => {
-  // 进入分区时同步配置并确保有选中供应商（首次进入优先「启用中」）
+  // 进入分区时同步配置并确保有选中供应商（首次进入优先「启用中」）；
+  // 同时清掉上一次会话遗留的状态条（比如「至少保留一个模型」），重新进来不残留。
+  setSettingsStatus("", "");
   store.syncConfig(null);
   store.ensureSelection();
   void import("../../../core/api.js").then(async ({ api }) => {
@@ -349,7 +351,7 @@ onMounted(() => {
                 <i class="ui-icon" :data-icon="m.active ? 'CircleCheck' : 'Circle'" aria-hidden="true"></i>
               </Button>
               <div class="m-info">
-                <div class="m-name">{{ m.modality === "vision" ? "🖼 " : "" }}{{ m.displayName || m.name }}</div>
+                <div class="m-name"><i v-if="m.modality === &quot;vision&quot;" class="ui-icon m-vision-icon" data-icon="Images" aria-hidden="true"></i><span>{{ m.displayName || m.name }}</span></div>
                 <div class="m-detail">{{ modelDetail(m) }}</div>
               </div>
               <div class="m-actions">
