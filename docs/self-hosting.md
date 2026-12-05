@@ -55,6 +55,16 @@ docker compose build
 
 默认镜像内置与 `playwright-core` 同版本的完整 Chromium（以 new headless 模式运行，UA 与有头一致）。构建阶段从镜像源下载并由固定 SHA-256 校验，官方地址作为兜底；可用 `CHROME_LINUX_BASE_URL` 指定可信镜像。本次验收镜像显示大小 906 MB、rootfs 631.2 MiB，`image:smoke` 默认要求 rootfs 不超过 950 MiB（内置完整 Chromium）。当前内置浏览器只支持 `linux/amd64`；明确不使用 Browser Use 时可构建 `--target minimal` 瘦镜像。
 
+构建期拉依赖统一为「国内镜像优先，失败自动回退官方源」，不需要额外参数：
+
+| 依赖 | 首选（国内） | 回退（官方） | 覆盖首选的 build-arg |
+|---|---|---|---|
+| npm 包 | `registry.npmmirror.com` | `registry.npmjs.org` | `NPM_REGISTRY` |
+| apt 系统包 | `mirrors.aliyun.com` | Debian 官方源 | `APT_MIRROR` |
+| Chrome | `cdn.npmmirror.com` | `storage.googleapis.com` | `CHROME_LINUX_BASE_URL` |
+
+回退发生时构建日志会出现 `[npm]` / `[apt]` 开头的提示行。npm 每次拉取前先用 15 秒超时探活，探活不通会在一次快速失败后换源；apt 在镜像源安装失败后恢复官方源重试；Chrome 每个地址最多重试 3 次，每次下载后立即校验 SHA-256。基础镜像（`FROM`）的拉取由 Docker daemon 负责，Dockerfile 内无法回退：拉不到时配置 daemon 的 `registry-mirrors`，或用 `--build-arg NODE_IMAGE=` 指向可达的代理仓库地址并保留原有 tag 与 digest。
+
 生产发布应在 CI / 发布机完成：
 
 ```bash
