@@ -246,6 +246,9 @@ test("没有项目时首屏和新建对话直接进入 Agent 选择页", async (
   assert.match(navigation, /WelcomeMode = "default" \| "agent-picker"/);
   assert.match(navigation, /选择一个 Agent 开始新会话/);
   assert.match(navigation, /请选择 Agent 开始新会话/);
+  // 选 Agent 的页面还没有会话，输入框发不出去：整个输入区隐藏，进入会话后再恢复
+  assert.match(navigation, /\$\("composer"\)\?\.classList\.add\("hidden"\)/);
+  assert.match(navigation, /\$\("composer"\)\?\.classList\.remove\("hidden"\)/);
   assert.match(navigation, /id="welcome-title"/);
   assert.match(navigation, /id="welcome-cards-label"/);
 });

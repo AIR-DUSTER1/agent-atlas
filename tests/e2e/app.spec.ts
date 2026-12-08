@@ -730,13 +730,18 @@ test("没有项目时首屏与新建对话直接展示 Agent 选择页", async (
   await expect(page.locator("#example-chips")).toBeHidden();
   await expect(page.locator("#modal-mask")).toBeHidden();
   await expect(page.locator("#demo-cards .demo-card").nth(1)).toContainText("租房 / 房产 Agent");
+  // 选 Agent 的页面还没有会话：整个输入区隐藏，而不是留一个发不出去的输入框
+  await expect(page.locator("#composer")).toBeHidden();
 
   await page.locator("#new-chat-btn").click();
   await expect(page.locator("#welcome-title")).toHaveText("选择一个 Agent 开始新会话");
   await expect(page.locator("#modal-mask")).toBeHidden();
+  await expect(page.locator("#composer")).toBeHidden();
 
   await page.locator("#demo-cards .demo-card").nth(1).click();
   await expect(page.locator("#demo-badge")).toContainText("租房 / 房产 Agent");
+  // 进入会话后输入区恢复
+  await expect(page.locator("#composer")).toBeVisible();
   await expect(page.locator("#input")).toBeEnabled();
 });
 
