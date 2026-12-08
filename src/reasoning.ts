@@ -6,9 +6,9 @@
  *   思考等级（reasoning / thinking）**没有统一标准**：每家供应商对
  *   「思考多深」的划分方式完全不同 ——
  *
- *     · OpenAI（GPT-5 / o 系）：reasoning_effort = none|minimal|low|medium|high|xhigh
+ *     · OpenAI（GPT-5 / o 系）：reasoning_effort = low|medium|high|xhigh
  *     · 智谱 GLM-5.3：reasoning_effort = low|high|max（原生强度档）
- *     · DeepSeek：reasoning_effort = none|low|high|max（原生强度档）
+ *     · DeepSeek：reasoning_effort = low|high|max（原生强度档）
  *     · Anthropic：thinking.budget_tokens 预算（4k/8k/16k…）或 output_config.effort
  *     · Gemini：thinkingConfig.thinkingBudget（token 数）或 thinkingLevel（LOW/MEDIUM/HIGH）
  *     · 通义千问 Qwen：enable_thinking + thinking_budget
@@ -111,16 +111,13 @@ export const DIALECTS: ReasoningDialect[] = [
     label: "OpenAI 思考强度档",
     vendor: "OpenAI（GPT-5 / o 系）",
     field: "reasoning_effort",
-    scheme: "OpenAI 按「强度档」线性划分：none → minimal → low → medium → high → xhigh，档位越高越慢越贵但推理越深。",
+    scheme: "OpenAI 按「强度档」线性划分：low → medium → high → xhigh，档位越高越慢越贵但推理越深。",
     levels: [
       NOOP_LEVEL,
-      { id: "none", label: "不思考", desc: "直接回答，速度最快，适合闲聊和简单问答（reasoning_effort=none）", params: { reasoning_effort: "none" } },
-      { id: "minimal", label: "极简思考", desc: "只想一点点，响应最快，适合很简单的任务（reasoning_effort=minimal）", params: { reasoning_effort: "minimal" } },
       { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（reasoning_effort=low）", params: { reasoning_effort: "low" } },
       { id: "medium", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（reasoning_effort=medium）", params: { reasoning_effort: "medium" } },
       { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
       { id: "xhigh", label: "超深思考", desc: "比「深入思考」更慢，用于很难的问题（reasoning_effort=xhigh）", params: { reasoning_effort: "xhigh" } },
-      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
     ],
   },
   {
@@ -128,12 +125,12 @@ export const DIALECTS: ReasoningDialect[] = [
     label: "智谱 GLM 原生思考强度",
     vendor: "智谱 AI（GLM-5.3 系列）",
     field: "reasoning_effort",
-    scheme: "GLM-5.3 / FLASH / FLASHX 原生只支持 low → high → max 三档，不支持关闭思考；不再提供会被映射到同一实际值的别名档位。",
+    scheme: "GLM-5.3 / FLASH / FLASHX 原生支持 low → high → max 三档，不支持关闭思考；不再提供会被映射到同一实际值的别名档位。",
     levels: [
       NOOP_LEVEL,
       { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（reasoning_effort=low）", params: { reasoning_effort: "low" } },
-      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
-      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
+      { id: "high", label: "中度思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
+      { id: "max", label: "最大思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
     ],
   },
   {
@@ -141,13 +138,12 @@ export const DIALECTS: ReasoningDialect[] = [
     label: "DeepSeek 原生思考强度",
     vendor: "DeepSeek 官方",
     field: "reasoning_effort",
-    scheme: "DeepSeek 原生只有 none / low / high / max 四个有效值；不再把 minimal、medium、xhigh 等别名映射成近似档位。",
+    scheme: "DeepSeek 原生支持 low / high / max 三档，关闭思考由模型上下文按需开启；不再把 minimal、medium、xhigh 等别名映射成近似档位。",
     levels: [
       NOOP_LEVEL,
-      { id: "none", label: "不思考", desc: "直接回答，速度最快，适合闲聊和简单问答（reasoning_effort=none）", params: { reasoning_effort: "none" } },
       { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（reasoning_effort=low）", params: { reasoning_effort: "low" } },
-      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
-      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
+      { id: "high", label: "中度思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
+      { id: "max", label: "最大思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
     ],
   },
   {
@@ -172,7 +168,7 @@ export const DIALECTS: ReasoningDialect[] = [
     label: "Anthropic 输出强度档",
     vendor: "Anthropic（新版 effort）",
     field: "output_config.effort",
-    scheme: "Anthropic 新版按「思考投入」划分：output_config.effort = low → medium → high → xhigh → max，投入越多回答越稳，但等待更久、消耗更多。",
+    scheme: "Anthropic 新版按「思考投入」划分：output_config.effort = low → medium → high → xhigh，投入越多回答越稳，但等待更久、消耗更多。",
     protocols: ["anthropic"],
     levels: [
       NOOP_LEVEL,
@@ -180,7 +176,6 @@ export const DIALECTS: ReasoningDialect[] = [
       { id: "medium", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（output_config.effort=medium）", params: { output_config: { effort: "medium" } } },
       { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（output_config.effort=high）", params: { output_config: { effort: "high" } } },
       { id: "xhigh", label: "超深思考", desc: "比「深入思考」更慢，用于很难的问题（output_config.effort=xhigh）", params: { output_config: { effort: "xhigh" } } },
-      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（output_config.effort=max）", params: { output_config: { effort: "max" } } },
     ],
   },
   {

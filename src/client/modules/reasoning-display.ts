@@ -24,15 +24,6 @@ export function simplifyReasoningLabel(label: string): string {
     .trim();
 }
 
-/**
- * 档位说明的展示行：去掉末尾括号里的真实请求参数（如 reasoning_effort=high）。
- * 菜单第二行只留普通用户能看懂的「适合什么、多快」，完整参数放在悬浮提示里。
- */
-export function reasoningDescLine(level: ReasoningLevel | undefined): string {
-  const desc = (level?.desc ?? "").trim();
-  return desc.replace(/（[^（）]*=[^（）]*）\s*$/, "").trim();
-}
-
 export function quickReasoningDisplayLabel(
   level: ReasoningLevel | undefined,
   fallback = "默认",

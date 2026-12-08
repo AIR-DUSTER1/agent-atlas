@@ -26,7 +26,6 @@ import {
 import { setSettingsStatus } from "./model-status.js";
 import { PROTOCOL_LABEL } from "../../chat/composer-bar.js";
 import { fmtTokens, reasoningTag } from "../../../modules/format.js";
-import { reasoningDescLine } from "../../../modules/reasoning-display.js";
 import type { GatewayModel, ModelEntry, ProviderEntry } from "../../../modules/types.js";
 import AntdvProvider from "../../../ui/antdv-provider.vue";
 import ModelSelectionPicker from "./model-selection-picker.vue";
@@ -91,10 +90,7 @@ const dialectSelectOptions = computed(() => [
 ]);
 /** 下拉选项写成「想多深 —— 适合什么」：普通用户不必先理解参数名和 token 数。 */
 const levelSelectOptions = computed(() =>
-  levelOptions.value.map((lv) => {
-    const desc = reasoningDescLine(lv);
-    return { value: lv.id, label: desc ? `${lv.label} —— ${desc}` : lv.label };
-  }));
+  levelOptions.value.map((lv) => ({ value: lv.id, label: lv.label })));
 const dialectHint = computed(() => {
   if (mfForm.value.dialect === "auto") {
     if (autoDialectMatched.value) return `已按模型特征识别为「${dialectEntry.value?.label || "—"}」`;
