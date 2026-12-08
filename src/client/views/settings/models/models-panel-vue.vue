@@ -358,7 +358,13 @@ onMounted(() => {
                 <i class="ui-icon" :data-icon="m.active ? 'CircleCheck' : 'Circle'" aria-hidden="true"></i>
               </Button>
               <div class="m-info">
-                <div class="m-name"><i v-if="m.modality === &quot;vision&quot;" class="ui-icon m-vision-icon" data-icon="Images" aria-hidden="true"></i><span>{{ m.displayName || m.name }}</span></div>
+                <div class="m-name">
+                  <span class="m-title">{{ m.displayName || m.name }}</span>
+                  <!-- 多模态用「图标 + 文字」：只放一个小图标时用户认不出它是什么 -->
+                  <span v-if="m.modality === &quot;vision&quot;" class="m-vision" title="支持图片输入（多模态模型）">
+                    <i class="ui-icon" data-icon="Images" aria-hidden="true"></i>多模态
+                  </span>
+                </div>
                 <div class="m-detail">{{ modelDetail(m) }}</div>
               </div>
               <div class="m-actions">

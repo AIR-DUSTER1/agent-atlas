@@ -79,6 +79,9 @@
   padding-top: 7px;
   border-top: 1px solid var(--border-soft);
 }
+/* 模型菜单的多模态标识：图标 + 文字并排，图标没水合时文字仍然可读。 */
+.cm-item .cm-vision { display: inline-flex; align-items: center; gap: 3px; }
+.cm-item .cm-vision .ui-icon svg { width: 12px; height: 12px; }
 .cm-sec {
   padding: 6px 10px 4px;
   font-size: 10.5px; color: var(--text-3);

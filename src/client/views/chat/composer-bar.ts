@@ -144,7 +144,7 @@ export function renderModelMenu(menu: HTMLElement): void {
       const item = document.createElement("button");
       item.type = "button";
       item.className = "cm-item" + (isCurrent ? " active" : "");
-      item.innerHTML = `<span class="ck">${isCurrent ? "✓" : ""}</span><span class="cm-label"></span><span class="cm-sub">${m.modality === "vision" ? "🖼 多模态" : ""}</span>`;
+      item.innerHTML = `<span class="ck">${isCurrent ? "✓" : ""}</span><span class="cm-label"></span><span class="cm-sub cm-vision">${m.modality === "vision" ? '<i class="ui-icon" data-icon="Images" aria-hidden="true"></i>多模态' : ""}</span>`;
       const label = item.querySelector(".cm-label");
       if (label) label.textContent = m.displayName || m.name;
       item.title = isCurrent ? "当前模型" : `切换到 ${p.name} · ${m.name}`;
