@@ -623,7 +623,7 @@ const invalidModel = ref("");
         <Button id="subagent-delete-btn" size="small" danger :class="{ hidden: !editingId }" :disabled="busy" @click="deleteEditing">删除子代理</Button>
         <span class="subagent-editor-spacer"></span>
         <Button id="subagent-cancel-btn" size="small" :disabled="busy" @click="requestCloseEditor">取消</Button>
-        <Button id="subagent-save-btn" type="primary" html-type="submit" :loading="busy">{{ busy ? "保存中…" : "保存配置" }}</Button>
+        <Button id="subagent-save-btn" type="primary" size="small" html-type="submit" :loading="busy">{{ busy ? "保存中…" : "保存配置" }}</Button>
       </div>
     </form>
   </div>
