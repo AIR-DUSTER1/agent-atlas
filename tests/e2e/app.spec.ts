@@ -749,7 +749,7 @@ test("顶栏模型框已移除且输入框模型菜单可正常打开", async ({
   await expect(page.locator("#cm-model-menu")).toBeVisible();
   await expect(page.locator("#cm-model-menu .cm-item").first()).toBeVisible();
 });
-test("思考档位菜单按内容收紧且不超出视口", async ({ page }) => {
+test("思考档位菜单用普通用户看得懂的两行文案，且不超出视口", async ({ page }) => {
   await login(page);
   await createChat(page);
 
@@ -768,10 +768,15 @@ test("思考档位菜单按内容收紧且不超出视口", async ({ page }) => 
   await expect(menu).toBeVisible();
   await expect(menu.locator(".cm-item").first()).toBeVisible();
   await expect(menu.locator(".cm-item")).toHaveCount(4);
-  await expect(menu).toContainText("不思考 (none)");
-  await expect(menu).toContainText("最高 (max)");
-  await expect(menu).not.toContainText("极低 (minimal)");
-  await expect(menu).not.toContainText("中 (medium)");
+  // 名称只说「想多深」，第二行讲清适合什么、多快；真实参数只在悬浮提示里
+  await expect(menu).toContainText("不思考");
+  await expect(menu).toContainText("极限思考");
+  await expect(menu).toContainText("想得最深，最慢、消耗最多");
+  await expect(menu).toContainText("想得越深回答越稳");
+  await expect(menu).not.toContainText("极简思考");
+  await expect(menu).not.toContainText("标准思考");
+  // 第二行不暴露参数名
+  await expect(menu).not.toContainText("reasoning_effort=");
   const box = await menu.boundingBox();
   expect(box).not.toBeNull();
   expect(box!.width).toBeGreaterThanOrEqual(228);

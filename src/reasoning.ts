@@ -40,7 +40,14 @@ export type ReasoningDialectId =
   | "qwen-thinking"
   | "custom";
 
-/** 一个档位：人话描述 + 它翻译出的请求参数（null = 不发送任何参数） */
+/**
+ * 一个档位：普通用户一眼能懂的文案 + 它翻译出的请求参数（null = 不发送任何参数）。
+ * 文案约定（面向非技术用户，真实事故：菜单里只写「轻量（2k tokens）」「自适应额度」，
+ * 用户看不出区别也不知道该选哪个）：
+ * - label 只说「想多深」，不带参数名和 token 数，例如「标准思考」；
+ * - desc 说「适合什么场景、多快多耗」，真实请求参数放在末尾括号里
+ *   （如 reasoning_effort=high）；快捷菜单只展示括号前的部分，完整参数留在悬浮提示。
+ */
 export interface ReasoningLevel {
   id: string;
   label: string;
@@ -82,8 +89,8 @@ export const DEFAULT_REASONING: ReasoningSetting = { dialect: "auto", level: "de
 
 const NOOP_LEVEL: ReasoningLevel = {
   id: "default",
-  label: "供应商默认",
-  desc: "不发送任何思考参数，完全交给网关 / 模型自己的默认行为",
+  label: "默认",
+  desc: "不额外设置，按模型自己的默认方式思考",
   params: null,
 };
 
@@ -107,13 +114,13 @@ export const DIALECTS: ReasoningDialect[] = [
     scheme: "OpenAI 按「强度档」线性划分：none → minimal → low → medium → high → xhigh，档位越高越慢越贵但推理越深。",
     levels: [
       NOOP_LEVEL,
-      { id: "none", label: "不思考 (none)", desc: "完全关闭推理，等同于普通对话模型", params: { reasoning_effort: "none" } },
-      { id: "minimal", label: "极低 (minimal)", desc: "只做最少推理，响应最快（GPT-5 起的档位）", params: { reasoning_effort: "minimal" } },
-      { id: "low", label: "低 (low)", desc: "轻量推理，适合简单问答与工具调用", params: { reasoning_effort: "low" } },
-      { id: "medium", label: "中 (medium)", desc: "均衡档，官方常用默认值", params: { reasoning_effort: "medium" } },
-      { id: "high", label: "高 (high)", desc: "深度推理，适合复杂编程 / 数学", params: { reasoning_effort: "high" } },
-      { id: "xhigh", label: "极高 (xhigh)", desc: "更高预算（GPT-5.1 系新增）", params: { reasoning_effort: "xhigh" } },
-      { id: "max", label: "最高 (max)", desc: "该字段允许的最大值（部分网关 / 新版模型支持）", params: { reasoning_effort: "max" } },
+      { id: "none", label: "不思考", desc: "直接回答，速度最快，适合闲聊和简单问答（reasoning_effort=none）", params: { reasoning_effort: "none" } },
+      { id: "minimal", label: "极简思考", desc: "只想一点点，响应最快，适合很简单的任务（reasoning_effort=minimal）", params: { reasoning_effort: "minimal" } },
+      { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（reasoning_effort=low）", params: { reasoning_effort: "low" } },
+      { id: "medium", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（reasoning_effort=medium）", params: { reasoning_effort: "medium" } },
+      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
+      { id: "xhigh", label: "超深思考", desc: "比「深入思考」更慢，用于很难的问题（reasoning_effort=xhigh）", params: { reasoning_effort: "xhigh" } },
+      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
     ],
   },
   {
@@ -124,9 +131,9 @@ export const DIALECTS: ReasoningDialect[] = [
     scheme: "GLM-5.3 / FLASH / FLASHX 原生只支持 low → high → max 三档，不支持关闭思考；不再提供会被映射到同一实际值的别名档位。",
     levels: [
       NOOP_LEVEL,
-      { id: "low", label: "低 (low)", desc: "reasoning_effort = low", params: { reasoning_effort: "low" } },
-      { id: "high", label: "高 (high)", desc: "reasoning_effort = high", params: { reasoning_effort: "high" } },
-      { id: "max", label: "最高 (max)", desc: "reasoning_effort = max", params: { reasoning_effort: "max" } },
+      { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（reasoning_effort=low）", params: { reasoning_effort: "low" } },
+      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
+      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
     ],
   },
   {
@@ -137,10 +144,10 @@ export const DIALECTS: ReasoningDialect[] = [
     scheme: "DeepSeek 原生只有 none / low / high / max 四个有效值；不再把 minimal、medium、xhigh 等别名映射成近似档位。",
     levels: [
       NOOP_LEVEL,
-      { id: "none", label: "不思考 (none)", desc: "reasoning_effort = none，关闭思考", params: { reasoning_effort: "none" } },
-      { id: "low", label: "低 (low)", desc: "reasoning_effort = low", params: { reasoning_effort: "low" } },
-      { id: "high", label: "高 (high)", desc: "reasoning_effort = high", params: { reasoning_effort: "high" } },
-      { id: "max", label: "最高 (max)", desc: "reasoning_effort = max", params: { reasoning_effort: "max" } },
+      { id: "none", label: "不思考", desc: "直接回答，速度最快，适合闲聊和简单问答（reasoning_effort=none）", params: { reasoning_effort: "none" } },
+      { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（reasoning_effort=low）", params: { reasoning_effort: "low" } },
+      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（reasoning_effort=high）", params: { reasoning_effort: "high" } },
+      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（reasoning_effort=max）", params: { reasoning_effort: "max" } },
     ],
   },
   {
@@ -152,12 +159,12 @@ export const DIALECTS: ReasoningDialect[] = [
     protocols: ["anthropic"],
     levels: [
       NOOP_LEVEL,
-      { id: "disabled", label: "关闭思考", desc: "thinking.type = disabled", params: { thinking: { type: "disabled" } } },
-      { id: "budget-2048", label: "轻量（2k tokens）", desc: "budget_tokens = 2048，简单任务", params: { thinking: { type: "enabled", budget_tokens: 2048 } } },
-      { id: "budget-8192", label: "标准（8k tokens）", desc: "budget_tokens = 8192，日常默认", params: { thinking: { type: "enabled", budget_tokens: 8192 } } },
-      { id: "budget-16384", label: "深入（16k tokens）", desc: "budget_tokens = 16384，复杂推理", params: { thinking: { type: "enabled", budget_tokens: 16384 } } },
-      { id: "budget-32000", label: "极限（32k tokens）", desc: "budget_tokens = 32000，需要模型支持且 max_tokens 足够大", params: { thinking: { type: "enabled", budget_tokens: 32000 } } },
-      { id: "adaptive", label: "自适应额度", desc: "thinking.type = adaptive（由模型自行决定思考深度，新版 Claude）", params: { thinking: { type: "adaptive" } } },
+      { id: "disabled", label: "不思考", desc: "直接回答，速度最快（thinking.type=disabled）", params: { thinking: { type: "disabled" } } },
+      { id: "budget-2048", label: "轻度思考", desc: "简单问题够用，速度较快（budget_tokens=2048）", params: { thinking: { type: "enabled", budget_tokens: 2048 } } },
+      { id: "budget-8192", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（budget_tokens=8192）", params: { thinking: { type: "enabled", budget_tokens: 8192 } } },
+      { id: "budget-16384", label: "深入思考", desc: "复杂问题想得更透，等待更久（budget_tokens=16384）", params: { thinking: { type: "enabled", budget_tokens: 16384 } } },
+      { id: "budget-32000", label: "极限思考", desc: "想得最深，最慢、消耗最多；需要模型支持（budget_tokens=32000）", params: { thinking: { type: "enabled", budget_tokens: 32000 } } },
+      { id: "adaptive", label: "自动", desc: "由模型按题目难度自己决定想多久（thinking.type=adaptive）", params: { thinking: { type: "adaptive" } } },
     ],
   },
   {
@@ -165,15 +172,15 @@ export const DIALECTS: ReasoningDialect[] = [
     label: "Anthropic 输出强度档",
     vendor: "Anthropic（新版 effort）",
     field: "output_config.effort",
-    scheme: "Anthropic 新版按「输出强度」划分：output_config.effort = low → medium → high → xhigh → max，控制回答的详尽程度与 token 消耗。",
+    scheme: "Anthropic 新版按「思考投入」划分：output_config.effort = low → medium → high → xhigh → max，投入越多回答越稳，但等待更久、消耗更多。",
     protocols: ["anthropic"],
     levels: [
       NOOP_LEVEL,
-      { id: "low", label: "低 (low)", desc: "output_config.effort = low，省 token、响应快", params: { output_config: { effort: "low" } } },
-      { id: "medium", label: "中 (medium)", desc: "output_config.effort = medium", params: { output_config: { effort: "medium" } } },
-      { id: "high", label: "高 (high)", desc: "output_config.effort = high", params: { output_config: { effort: "high" } } },
-      { id: "xhigh", label: "极高 (xhigh)", desc: "output_config.effort = xhigh", params: { output_config: { effort: "xhigh" } } },
-      { id: "max", label: "最高 (max)", desc: "output_config.effort = max，最详尽的输出", params: { output_config: { effort: "max" } } },
+      { id: "low", label: "轻度思考", desc: "投入最少，响应最快、最省用量（output_config.effort=low）", params: { output_config: { effort: "low" } } },
+      { id: "medium", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（output_config.effort=medium）", params: { output_config: { effort: "medium" } } },
+      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（output_config.effort=high）", params: { output_config: { effort: "high" } } },
+      { id: "xhigh", label: "超深思考", desc: "比「深入思考」更慢，用于很难的问题（output_config.effort=xhigh）", params: { output_config: { effort: "xhigh" } } },
+      { id: "max", label: "极限思考", desc: "想得最深，最慢、消耗最多（output_config.effort=max）", params: { output_config: { effort: "max" } } },
     ],
   },
   {
@@ -185,11 +192,11 @@ export const DIALECTS: ReasoningDialect[] = [
     protocols: ["gemini"],
     levels: [
       NOOP_LEVEL,
-      { id: "off", label: "关闭思考 (0)", desc: "thinkingBudget = 0", params: { thinking_config: { thinking_budget: 0 } } },
-      { id: "dynamic", label: "动态自适应 (-1)", desc: "thinkingBudget = -1，由模型决定想多久", params: { thinking_config: { thinking_budget: -1 } } },
-      { id: "budget-1024", label: "轻量（1024）", desc: "thinkingBudget = 1024", params: { thinking_config: { thinking_budget: 1024 } } },
-      { id: "budget-8192", label: "标准（8192）", desc: "thinkingBudget = 8192", params: { thinking_config: { thinking_budget: 8192 } } },
-      { id: "budget-24576", label: "深入（24576）", desc: "thinkingBudget = 24576，复杂推理", params: { thinking_config: { thinking_budget: 24576 } } },
+      { id: "off", label: "不思考", desc: "直接回答，速度最快（thinkingBudget=0）", params: { thinking_config: { thinking_budget: 0 } } },
+      { id: "dynamic", label: "自动", desc: "由模型按题目难度自己决定想多久（thinkingBudget=-1）", params: { thinking_config: { thinking_budget: -1 } } },
+      { id: "budget-1024", label: "轻度思考", desc: "简单问题够用，速度较快（thinkingBudget=1024）", params: { thinking_config: { thinking_budget: 1024 } } },
+      { id: "budget-8192", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（thinkingBudget=8192）", params: { thinking_config: { thinking_budget: 8192 } } },
+      { id: "budget-24576", label: "深入思考", desc: "复杂问题想得更透，等待更久（thinkingBudget=24576）", params: { thinking_config: { thinking_budget: 24576 } } },
     ],
   },
   {
@@ -201,9 +208,9 @@ export const DIALECTS: ReasoningDialect[] = [
     protocols: ["gemini"],
     levels: [
       NOOP_LEVEL,
-      { id: "low", label: "低 (LOW)", desc: "thinkingLevel = LOW，延迟优先", params: { thinking_config: { thinking_level: "LOW" } } },
-      { id: "medium", label: "中 (MEDIUM)", desc: "thinkingLevel = MEDIUM", params: { thinking_config: { thinking_level: "MEDIUM" } } },
-      { id: "high", label: "高 (HIGH)", desc: "thinkingLevel = HIGH，推理能力优先", params: { thinking_config: { thinking_level: "HIGH" } } },
+      { id: "low", label: "轻度思考", desc: "简单问题够用，速度较快（thinkingLevel=LOW）", params: { thinking_config: { thinking_level: "LOW" } } },
+      { id: "medium", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（thinkingLevel=MEDIUM）", params: { thinking_config: { thinking_level: "MEDIUM" } } },
+      { id: "high", label: "深入思考", desc: "复杂问题想得更透，等待更久（thinkingLevel=HIGH）", params: { thinking_config: { thinking_level: "HIGH" } } },
     ],
   },
   {
@@ -214,11 +221,11 @@ export const DIALECTS: ReasoningDialect[] = [
     scheme: "Qwen3 用 enable_thinking 开关 + thinking_budget 预算（混合思考模型默认开启思考）。",
     levels: [
       NOOP_LEVEL,
-      { id: "on", label: "开启思考", desc: "enable_thinking = true", params: { enable_thinking: true } },
-      { id: "off", label: "关闭思考 (non-thinking)", desc: "enable_thinking = false，走非思考模式", params: { enable_thinking: false } },
-      { id: "budget-1024", label: "思考预算 1k", desc: "thinking_budget = 1024", params: { enable_thinking: true, thinking_budget: 1024 } },
-      { id: "budget-8192", label: "思考预算 8k", desc: "thinking_budget = 8192", params: { enable_thinking: true, thinking_budget: 8192 } },
-      { id: "budget-32768", label: "思考预算 32k", desc: "thinking_budget = 32768", params: { enable_thinking: true, thinking_budget: 32768 } },
+      { id: "on", label: "开启思考", desc: "用模型默认的方式思考，不限制深浅（enable_thinking=true）", params: { enable_thinking: true } },
+      { id: "off", label: "不思考", desc: "直接回答，速度最快（enable_thinking=false）", params: { enable_thinking: false } },
+      { id: "budget-1024", label: "轻度思考", desc: "简单问题够用，速度较快（thinking_budget=1024）", params: { enable_thinking: true, thinking_budget: 1024 } },
+      { id: "budget-8192", label: "标准思考", desc: "日常任务推荐，速度和质量均衡（thinking_budget=8192）", params: { enable_thinking: true, thinking_budget: 8192 } },
+      { id: "budget-32768", label: "深入思考", desc: "复杂问题想得更透，等待更久（thinking_budget=32768）", params: { enable_thinking: true, thinking_budget: 32768 } },
     ],
   },
   {
@@ -362,7 +369,7 @@ export function resolveReasoning(
       dialect: dialectId,
       level: levelId,
       params,
-      label: params ? "自定义参数" : "供应商默认",
+      label: params ? "自定义参数" : "默认",
       error,
     };
   }
@@ -371,6 +378,6 @@ export function resolveReasoning(
     dialect: dialectId,
     level: level.id,
     params: level.params,
-    label: level.id === "default" ? "供应商默认" : level.label,
+    label: level.label,
   };
 }

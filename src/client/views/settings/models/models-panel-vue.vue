@@ -25,7 +25,8 @@ import {
 } from "./model-actions.js";
 import { setSettingsStatus } from "./model-status.js";
 import { PROTOCOL_LABEL } from "../../chat/composer-bar.js";
-import { fmtTokens } from "../../../modules/format.js";
+import { fmtTokens, reasoningTag } from "../../../modules/format.js";
+import { reasoningDescLine } from "../../../modules/reasoning-display.js";
 import type { GatewayModel, ModelEntry, ProviderEntry } from "../../../modules/types.js";
 import AntdvProvider from "../../../ui/antdv-provider.vue";
 import ModelSelectionPicker from "./model-selection-picker.vue";
@@ -81,15 +82,19 @@ const autoDialectLabel = computed(() => {
   return d ? `${d.label} —— ${d.vendor}（请求字段 ${d.field}）` : "";
 });
 const levelOptions = computed(() => {
-  return dialectEntry.value?.levels || [{ id: "default", label: "供应商默认", desc: "" }];
+  return dialectEntry.value?.levels || [{ id: "default", label: "默认", desc: "" }];
 });
 /** 下拉选项：antdv Select 用 options 数组（不再写 <option>）。 */
 const dialectSelectOptions = computed(() => [
   { value: "auto", label: "自动识别（按网关地址 / 模型名判断）" },
   ...dialects.value.map((d) => ({ value: d.id, label: `${d.label} —— ${d.vendor}` })),
 ]);
+/** 下拉选项写成「想多深 —— 适合什么」：普通用户不必先理解参数名和 token 数。 */
 const levelSelectOptions = computed(() =>
-  levelOptions.value.map((lv) => ({ value: lv.id, label: lv.label })));
+  levelOptions.value.map((lv) => {
+    const desc = reasoningDescLine(lv);
+    return { value: lv.id, label: desc ? `${lv.label} —— ${desc}` : lv.label };
+  }));
 const dialectHint = computed(() => {
   if (mfForm.value.dialect === "auto") {
     if (autoDialectMatched.value) return `已按模型特征识别为「${dialectEntry.value?.label || "—"}」`;
@@ -127,7 +132,9 @@ function contextSourceLabel(m: ModelEntry): string {
 }
 
 function modelDetail(m: ModelEntry): string {
-  return `${m.name} · 思考等级 ${m.reasoningLabel || "供应商默认"}`
+  // 思考档位只有用户明确设置过才有信息量；没设置时写「供应商默认」对普通用户只是噪音。
+  const reasoning = reasoningTag(m);
+  return `${m.name}${reasoning ? ` · 思考 ${reasoning}` : ""}`
     + (m.contextWindow ? ` · 窗口 ${fmtTokens(m.contextWindow)}（${contextSourceLabel(m)}）` : "");
 }
 
@@ -402,7 +409,7 @@ onMounted(() => {
           </label>
 
           <label class="field">
-            <span class="field-label">思考等级 <em class="key-state">档位随「划分方式」变化 —— 每家供应商的划分并不一样</em></span>
+            <span class="field-label">思考等级 <em class="key-state">想得越深回答越稳，但更慢、更耗用量；不同模型的档位不完全一样</em></span>
             <Select id="mf-level" v-model:value="mfForm.level" :options="levelSelectOptions" />
           </label>
 

@@ -15,7 +15,7 @@ import { $ } from "../../core/dom.js";
 import { api } from "../../core/api.js";
 import { state } from "../../core/state.js";
 import { uiAlert } from "../../ui/dialog.js";
-import { quickReasoningDisplayLabel, visibleQuickReasoningLevels } from "../../modules/reasoning-display.js";
+import { quickReasoningDisplayLabel, reasoningDescLine, visibleQuickReasoningLevels } from "../../modules/reasoning-display.js";
 import { activateModel } from "../settings/models/model-actions.js";
 import { closeCmMenus } from "../app/navigation.js";
 import type { AppConfig, ModelEntry, ProviderEntry } from "../../modules/types.js";
@@ -195,12 +195,17 @@ export function renderThinkingMenu(menu: HTMLElement): void {
     menu.appendChild(empty);
   }
   for (const l of levels) {
+    const current = l.id === r.level;
     const item = document.createElement("button");
     item.type = "button";
-    item.className = "cm-item" + (l.id === r.level ? " active" : "");
-    item.innerHTML = `<span class="ck">${l.id === r.level ? "✓" : ""}</span><span class="cm-label"></span>`;
+    // 两行：第一行「想多深」，第二行「适合什么、多快」——普通用户不需要先懂参数名
+    item.className = "cm-item cm-item-two-line" + (current ? " active" : "");
+    item.innerHTML = `<span class="ck">${current ? "✓" : ""}</span><span class="cm-texts"><span class="cm-label"></span><span class="cm-desc-line"></span></span>`;
     const label = item.querySelector(".cm-label");
     if (label) label.textContent = quickReasoningDisplayLabel(l);
+    const descLine = item.querySelector(".cm-desc-line");
+    if (descLine) descLine.textContent = reasoningDescLine(l);
+    // 完整说明（含真实请求参数）留给悬浮提示
     item.title = l.desc || "";
     item.addEventListener("click", async () => {
       if (l.id === r.level) { closeCmMenus(); return; }
@@ -219,6 +224,12 @@ export function renderThinkingMenu(menu: HTMLElement): void {
       closeCmMenus();
     });
     menu.appendChild(item);
+  }
+  if (levels.length) {
+    const hint = document.createElement("div");
+    hint.className = "cm-desc cm-menu-hint";
+    hint.textContent = "想得越深回答越稳，但等待更久、消耗也更多";
+    menu.appendChild(hint);
   }
 }
 
