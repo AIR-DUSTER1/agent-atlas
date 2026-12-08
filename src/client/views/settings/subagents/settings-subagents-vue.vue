@@ -11,7 +11,7 @@
   - 领域提示词按下拉实际取值透传（曾硬编码只认 estate 的坑不复现）。
 -->
 <script setup lang="ts">
-import { Button, Checkbox, Input, Select, Switch, TabPane, Tabs } from "antdv-next";
+import { Button, Input, Select, Switch, TabPane, Tabs } from "antdv-next";
 import { computed, onUnmounted, ref } from "vue";
 import AntdvProvider from "../../../ui/antdv-provider.vue";
 import { onMounted } from "vue";
@@ -612,9 +612,8 @@ const invalidModel = ref("");
         </div>
         <label class="subagent-enable-row">
           <span><strong>允许主 Agent 委派此子代理</strong><small>保存或切换后，下一条消息生效。</small></span>
-          <span class="subagent-switch">
-            <Checkbox id="subagent-enabled" v-model:checked="form.enabled" aria-label="启用子代理" />
-            <span class="subagent-switch-track" aria-hidden="true"></span>
+          <span class="subagent-switch-control">
+            <Switch id="subagent-enabled" v-model:checked="form.enabled" aria-label="启用子代理" />
           </span>
         </label>
       </section>

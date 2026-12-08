@@ -156,14 +156,6 @@ html[data-theme="light"] .subagent-stat-card { background: rgba(255,255,255,.72)
 .subagent-switch-copy strong { color: var(--text-2); font-size: 10.5px; font-weight: 600; }
 .subagent-switch.on .subagent-switch-copy strong { color: var(--green); }
 .subagent-switch-copy small { color: var(--text-3); font-size: 9px; }
-.subagent-switch-control { position: relative; display: inline-flex; width: 38px; height: 22px; flex: none; }
-.subagent-switch-control input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.subagent-switch-track { position: relative; display: block; width: 38px; height: 22px; border-radius: 999px; background: var(--border); pointer-events: none; transition: background .15s; }
-.subagent-switch-track::after { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; content: ""; transition: transform .15s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
-.subagent-switch input:checked + .subagent-switch-track { background: var(--green); }
-.subagent-switch input:checked + .subagent-switch-track::after { transform: translateX(16px); }
-.subagent-switch input:focus-visible + .subagent-switch-track { outline: 2px solid var(--border-focus); outline-offset: 2px; }
-.subagent-switch input:disabled + .subagent-switch-track { opacity: .55; cursor: wait; }
 .subagent-edit-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   min-height: 30px; padding: 0 10px;
