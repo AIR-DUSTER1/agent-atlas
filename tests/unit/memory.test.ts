@@ -157,9 +157,11 @@ test("注入只含当前 scope：general 记忆不会进入 estate system 注记
       messages: [new HumanMessage("以后回答先给结论")],
       memoryNote: generalNote ?? undefined,
     });
+    // 固定提示与记忆注记合并成唯一一条 system（Anthropic 协议只接受首条 system）
     const systemNotes = context.messages.filter((message) => message.getType() === "system");
-    assert.equal(systemNotes.length, 2);
-    assert.match(String(systemNotes[1].content), /跨会话长期记忆/);
+    assert.equal(systemNotes.length, 1);
+    assert.equal(context.messages[0]?.getType(), "system");
+    assert.match(String(systemNotes[0].content), /跨会话长期记忆/);
   } finally {
     await dropStore(dir);
   }

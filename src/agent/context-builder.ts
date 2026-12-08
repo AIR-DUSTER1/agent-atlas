@@ -267,9 +267,16 @@ export function buildAgentContext(input: AgentContextInput): AgentContextResult 
     historyDigest,
     start > 0 ? `【上下文窗口】已省略较早的 ${start} 条消息（约 ${omittedTokens} tokens），完整历史仍保存在会话记录中。` : "",
   ].filter(Boolean);
+  // 协议硬约束：Anthropic Messages 只允许首条消息是 system，第二条 system 会让
+  // @langchain/anthropic 在发请求前直接抛「System messages are only permitted as the
+  // first passed message」。真实事故：需求理解 / 执行流程注记单独成一条 system，
+  // 导致主 Agent 节点在 Anthropic 协议下每个真实请求必挂、思考完就结束。
+  // 固定提示与全部注记必须合并成唯一一条 system；提示为空时不发空 system。
+  const systemText = [input.profile.systemPrompt.trim(), notes.join("\n\n").trim()]
+    .filter(Boolean)
+    .join("\n\n");
   const messages: BaseMessage[] = [
-    new SystemMessage(input.profile.systemPrompt),
-    ...(notes.length ? [new SystemMessage(notes.join("\n\n"))] : []),
+    ...(systemText ? [new SystemMessage(systemText)] : []),
     ...projectedAll.slice(start),
   ];
   const truncatedToolResults = projectedAll
