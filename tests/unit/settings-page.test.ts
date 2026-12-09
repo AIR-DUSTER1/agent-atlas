@@ -125,6 +125,17 @@ test("模型与供应商采用左栏选择、右栏模型详情", async () => {
   assert.doesNotMatch(html, /「启用」的供应商 \+ 它当前的模型决定聊天用哪个模型/);
 });
 
+test("多模态标识用「图标 + 文字」，不再用 emoji（多数字体缺字会显示方块）", async () => {
+  const source = await readClientFiles(["views/composer-bar.ts", "views/models-panel-vue.vue", "ui/icons.ts"]);
+  assert.doesNotMatch(source, /🖼/);
+  // 图标必须在白名单里，否则占位永远等不到 SVG
+  assert.match(source, /\bImages\b[\s\S]*\} from "lucide"/);
+  assert.match(source, /class="cm-sub cm-vision"/);
+  assert.match(source, /class="m-vision" title=/);
+  // 图标之外必须有文字兜底：图标没水合时用户仍知道这是多模态
+  assert.match(source, /data-icon="Images" aria-hidden="true"><\/i>多模态/);
+});
+
 test("思考等级划分方式按模型特征自动识别：命中隐藏手选，识别不到才展示", async () => {
   const app = await readClientFiles(["views/models-panel-vue.vue"]);
   // 命中判定：表单仍是 auto 且服务端解析出具体方言（非 none）——服务端已按

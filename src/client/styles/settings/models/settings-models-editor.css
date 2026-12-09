@@ -46,9 +46,15 @@
 .model-row .m-pick.ghost { color: var(--red); }
 .model-row .m-pick:hover { border-color: var(--accent); }
 .model-row .m-info { flex: 1; min-width: 0; }
-.model-row .m-name { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text); }
-.model-row .m-vision-icon { flex: none; color: var(--accent); opacity: .85; }
-.model-row .m-vision-icon svg { width: 13px; height: 13px; }
+.model-row .m-name { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); }
+.model-row .m-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 多模态标识：图标 + 文字的小徽标；图标未水合时文字仍然说明能力 */
+.model-row .m-vision {
+  flex: none; display: inline-flex; align-items: center; gap: 3px;
+  padding: 0 5px; border: 1px solid var(--border); border-radius: 5px;
+  font-size: 10.5px; line-height: 16px; color: var(--text-3);
+}
+.model-row .m-vision .ui-icon svg { width: 11px; height: 11px; }
 .model-row .m-detail {
   margin-top: 2px; font-size: 11px; color: var(--text-3); font-family: var(--mono);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

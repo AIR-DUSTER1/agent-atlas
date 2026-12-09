@@ -48,12 +48,11 @@
   z-index: 80;
   animation: slideIn .15s ease;
 }
-/* 思考档位是短标签菜单：按内容收紧宽度，避免沿用模型菜单的 430px 大面积空白。 */
+/* 思考档位菜单：单行档位文案，宽度收窄避免大面积空白；档位多的方言靠滚动兜底。 */
 #cm-thinking-menu {
-  width: max-content;
-  min-width: 228px;
-  max-width: min(320px, calc(100vw - 24px));
-  max-height: min(42vh, 320px);
+  width: min(220px, calc(100vw - 24px));
+  min-width: 168px;
+  max-height: min(56vh, 420px);
   padding: 5px;
 }
 #cm-thinking-menu .cm-sec {
@@ -62,12 +61,16 @@
 }
 #cm-thinking-menu .cm-item {
   min-height: 29px;
-  padding: 5px 9px;
+  padding: 6px 9px;
   font-size: 12px;
 }
+
 #cm-thinking-menu .cm-desc {
   padding: 4px 9px;
 }
+/* 模型菜单的多模态标识：图标 + 文字并排，图标没水合时文字仍然可读。 */
+.cm-item .cm-vision { display: inline-flex; align-items: center; gap: 3px; }
+.cm-item .cm-vision .ui-icon svg { width: 12px; height: 12px; }
 .cm-sec {
   padding: 6px 10px 4px;
   font-size: 10.5px; color: var(--text-3);

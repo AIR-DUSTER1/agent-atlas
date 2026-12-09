@@ -107,6 +107,18 @@ function createGatewayFetch(
   };
 }
 
+/**
+ * Anthropic Messages 的网关根地址。
+ * ChatAnthropic 固定在 anthropicApiUrl 后拼 /v1/messages；而 OpenAI 习惯把网关写成
+ * 「https://网关/v1」，直接透传会请求 /v1/v1/messages（实测 404 Invalid URL）。
+ * 去掉结尾的 /v1，让 {baseURL}/v1/messages 在两种写法下都成立；
+ * DeepSeek 官方写法（https://api.deepseek.com/anthropic）不含结尾 /v1，不受影响。
+ */
+export function normalizeAnthropicApiUrl(baseURL: string | undefined): string | undefined {
+  if (!baseURL) return undefined;
+  return baseURL.trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+}
+
 /** 请求体上限：推理参数 + 历史消息 + 附件 base64 的合理上限，超过就不解析（原样放行） */
 const MAX_PATCHABLE_BODY_BYTES = 8_000_000;
 
@@ -249,10 +261,15 @@ export function createChatModel(temperature = 0, options: ChatModelOptions = {})
         ...(thinkingEnabled ? {} : { temperature }),
         maxRetries: 0,
         maxTokens,
-        clientOptions: { timeout: requestTimeoutMs },
+        // 与其它协议一致：测试 / 嵌入调用可替换底层 fetch（缺省仍是全局 fetch）。
+        // 这条此前只在 OpenAI 系分支接了，Anthropic 分支的请求体形状因此一直没有测试覆盖。
+        clientOptions: {
+          timeout: requestTimeoutMs,
+          ...(transportFetch ? { fetch: transportFetch } : {}),
+        },
         ...(thinking ? { thinking: thinking as { type: "enabled"; budget_tokens: number } | { type: "disabled" } } : {}),
         ...(outputConfig?.effort ? { outputConfig: { effort: outputConfig.effort as "low" | "medium" | "high" | "xhigh" | "max" } } : {}),
-        ...(runtime.baseURL ? { anthropicApiUrl: runtime.baseURL } : {}),
+        ...(runtime.baseURL ? { anthropicApiUrl: normalizeAnthropicApiUrl(runtime.baseURL) } : {}),
       }) as unknown as ChatModelLike;
     }
 

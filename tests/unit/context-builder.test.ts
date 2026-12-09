@@ -1,7 +1,8 @@
 /**
  * context-builder.test.ts — 模型上下文投影的确定性预算测试
  * ============================================================
- * 守住：工具结果只投影裁剪、原消息不被改写、最近窗口不切断 tool call/result 配对。
+ * 守住：工具结果只投影裁剪、原消息不被改写、最近窗口不切断 tool call/result 配对、
+ * system 消息恰好一条且在首位（Anthropic 协议硬约束）。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -19,6 +20,19 @@ function profile(policy?: AgentProfile["contextPolicy"]): AgentProfile {
     approvalDescriptions: {},
     contextPolicy: policy,
   };
+}
+
+type BuiltContext = ReturnType<typeof buildAgentContext>;
+
+/**
+ * 唯一 system 消息的正文；同时断言「恰好一条且在首位」。
+ * Anthropic Messages 只接受首条为 system，多一条 @langchain/anthropic 就会在发请求前抛错。
+ */
+function systemText(built: BuiltContext): string {
+  const systemMessages = built.messages.filter((message) => message.getType() === "system");
+  assert.equal(systemMessages.length, 1, "system 消息必须恰好一条");
+  assert.equal(built.messages[0]?.getType(), "system", "system 必须是首条消息");
+  return String(systemMessages[0]?.content);
 }
 
 test("上下文策略有安全默认值，并采用 profile 覆盖", () => {
@@ -39,6 +53,35 @@ test("个性化上下文进入系统注记，而不混入用户消息", () => {
   assert.ok(systemNotes.some((note) => note.includes("个性化上下文")));
   assert.ok(systemNotes.some((note) => note.includes("称呼我为老王")));
   assert.equal(String(built.messages.at(-1)?.content), "当前问题");
+  assert.match(systemText(built), /系统提示/, "固定提示与注记合并在同一条 system 里");
+});
+
+test("system 消息恰好一条且在首位：Anthropic 协议只接受首条 system", () => {
+  // 真实事故：需求理解 / 执行流程注记单独成了第二条 system，@langchain/anthropic 在
+  // 发请求前直接抛错，主 Agent 在 Anthropic 协议下每个真实请求都「思考完就结束」。
+  const built = buildAgentContext({
+    profile: profile(),
+    messages: [new HumanMessage("青岛市内四区两室靠地铁的房源有哪些")],
+    requirementBrief: "找青岛市内四区的两室地铁房",
+    workflowPlanNote: "【执行流程】第 1 步：检索房源",
+    skillNote: "【技能】beike-rent",
+    personalizationContext: "称呼我为老王",
+  });
+  const text = systemText(built);
+  assert.ok(text.startsWith("系统提示"), "固定提示必须在 system 开头");
+  for (const keyword of ["需求理解", "执行流程", "【技能】", "个性化上下文"]) {
+    assert.ok(text.includes(keyword), `system 应包含：${keyword}`);
+  }
+  assert.equal(built.messages[1]?.getType(), "human", "system 之后直接是消息历史");
+});
+
+test("固定提示与注记都为空时不发空 system", () => {
+  const built = buildAgentContext({
+    profile: { ...profile(), systemPrompt: "   " },
+    messages: [new HumanMessage("你好")],
+  });
+  assert.equal(built.messages.length, 1);
+  assert.equal(built.messages[0]?.getType(), "human");
 });
 
 test("token 预算生效：最近消息再长也不能无限膨胀", () => {
@@ -52,7 +95,7 @@ test("token 预算生效：最近消息再长也不能无限膨胀", () => {
     ],
   });
   assert.ok(built.omittedMessages >= 1);
-  assert.match(String(built.messages[1].content), /已省略较早的/);
+  assert.match(systemText(built), /已省略较早的/);
 });
 
 test("超预算的最新用户消息仍必须保留", () => {
@@ -126,7 +169,7 @@ test("最近消息窗口不从 ToolMessage 中间切断工具调用对", () => {
   assert.equal(built.omittedMessages, 1);
   assert.ok(built.messages.some((message) => message === ai || message instanceof AIMessage && message.tool_calls?.length));
   assert.ok(built.messages.some((message) => message instanceof ToolMessage));
-  assert.match(String(built.messages[1].content), /已省略较早的 1 条消息/);
+  assert.match(systemText(built), /已省略较早的 1 条消息/);
 });
 
 test("需求 brief、澄清和反思注记进入 system 上下文，不混入用户消息", () => {
@@ -138,9 +181,9 @@ test("需求 brief、澄清和反思注记进入 system 上下文，不混入用
     reviewFeedback: "补充风险说明",
   });
 
-  assert.match(String(built.messages[1].content), /需求理解/);
-  assert.match(String(built.messages[1].content), /历史澄清/);
-  assert.match(String(built.messages[1].content), /上一轮反思反馈/);
+  assert.match(systemText(built), /需求理解/);
+  assert.match(systemText(built), /历史澄清/);
+  assert.match(systemText(built), /上一轮反思反馈/);
 });
 
 test("回炉投影：反思反馈存在时末尾草稿并入注记，请求以 HumanMessage 结尾", () => {
@@ -153,7 +196,7 @@ test("回炉投影：反思反馈存在时末尾草稿并入注记，请求以 H
     reviewFeedback: "补充能力说明",
   });
 
-  const notes = String(built.messages[1].content);
+  const notes = systemText(built);
   assert.match(notes, /上一轮草稿/);
   assert.match(notes, /第一版回答/);
   assert.match(notes, /上一轮反思反馈/);
@@ -186,7 +229,7 @@ test("二次回炉：连续多版草稿全部移出消息列表，注记保留�
     reviewFeedback: "还是不够好",
   });
 
-  const notes = String(built.messages[1].content);
+  const notes = systemText(built);
   assert.match(notes, /第二版回答（更新）/);
   assert.doesNotMatch(notes, /第一版回答/);
   // 连续草稿全部弹出：末尾回到 HumanMessage
@@ -229,7 +272,7 @@ test("任务台账与预算注记进入 system，不混入用户正文", () => {
     taskLedger: "【任务台账】已读 sessions.ts",
     budgetNote: "已用工具 3/30",
   });
-  const notes = String(built.messages[1].content);
+  const notes = systemText(built);
   assert.match(notes, /已读 sessions\.ts/);
   assert.match(notes, /已用工具 3\/30/);
 });
@@ -273,7 +316,7 @@ test("窗口溢出时旧历史压成受预算约束的摘要，而不是静默�
   ];
   const built = buildAgentContext({ profile: profile(), messages, contextWindow: 32_000 });
   assert.ok(built.omittedMessages >= 1);
-  const notes = String(built.messages[1].content);
+  const notes = systemText(built);
   assert.match(notes, /较早对话摘要/);
   assert.match(notes, /D:\/code\/agent/);
   assert.ok(built.estimatedInputTokens <= built.budget.inputBudgetTokens + estimateTextTokens("x".repeat(200_000)), "摘要不应让预算失控");

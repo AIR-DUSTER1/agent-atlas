@@ -51,10 +51,15 @@ export function refreshWelcomePluginCopy(): void {
   publishTopbar("plugin");
 }
 
-/** 无项目时把欢迎页提升为明确的 Agent 选择页；普通欢迎态仍保留示例起步。 */
+/**
+ * 无项目时把欢迎页提升为明确的 Agent 选择页；普通欢迎态仍保留示例起步。
+ * 两种欢迎态都还没有会话，输入框本来就不可用：整个输入区一律隐藏，
+ * 避免用户在「选 Agent」页面看到一个发不出去的输入框。
+ */
 export function showWelcomeState(mode: WelcomeMode = "default"): void {
   closeComposerMenu();
   publishTopbar("welcome", mode);
+  $("composer")?.classList.add("hidden");
   const pickingAgent = mode === "agent-picker";
   $("example-chips")?.classList.toggle("hidden", pickingAgent);
   welcomeEl.classList.remove("hidden");
@@ -74,6 +79,8 @@ export function showWelcomeState(mode: WelcomeMode = "default"): void {
 
 export function showChatState(session: Session): void {
   welcomeEl.classList.add("hidden");
+  // 进入会话后恢复输入区（欢迎态把它整个隐藏了）
+  $("composer")?.classList.remove("hidden");
   $("empty-session")?.classList.toggle("hidden", transcript(session.id).length > 0);
   // 标题 / 面包屑 / 示例徽标经 store 交给 Vue 顶栏组件（含目录匹配逻辑）
   publishTopbar("session", session);
