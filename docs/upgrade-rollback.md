@@ -25,18 +25,18 @@ npm run sbom
 
 ```bash
 docker build \
-  --build-arg IMAGE_VERSION=0.10.0-beta.12 \
+  --build-arg IMAGE_VERSION=0.10.0-beta.13 \
   --build-arg GIT_COMMIT=<commit> \
   --build-arg BUILD_TIME=<ISO-8601> \
   --build-arg RELEASE_CHANNEL=beta \
-  -t registry.example.com/agentatlas:0.10.0-beta.12 .
-docker push registry.example.com/agentatlas:0.10.0-beta.12
+  -t registry.example.com/agentatlas:0.10.0-beta.13 .
+docker push registry.example.com/agentatlas:0.10.0-beta.13
 ```
 
 记录 digest：
 
 ```bash
-docker image inspect registry.example.com/agentatlas:0.10.0-beta.12 \
+docker image inspect registry.example.com/agentatlas:0.10.0-beta.13 \
   --format '{{index .RepoDigests 0}}'
 ```
 
