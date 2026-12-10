@@ -70,3 +70,10 @@ test("模型名仍能自动识别 DeepSeek / GLM 方言", () => {
   assert.equal(detectDialect({ model: "deepseek-v4.1-flash", protocol: "openai" }), "deepseek-thinking");
   assert.equal(detectDialect({ model: "glm-5.3-flash", protocol: "openai" }), "zhipu-thinking");
 });
+
+test("DeepSeek / GLM 走 Anthropic 兼容协议时仍保留国模三档", () => {
+  assert.equal(detectDialect({ model: "deepseek-flash", protocol: "anthropic" }), "deepseek-thinking");
+  assert.equal(detectDialect({ model: "glm-5.3-flash", protocol: "anthropic" }), "zhipu-thinking");
+  const levels = getDialect("deepseek-thinking").levels.filter((level) => level.id !== "default");
+  assert.deepEqual(levels.map((level) => `${level.id} ${level.label}`), ["low 轻度思考", "high 中度思考", "max 最大思考"]);
+});
