@@ -298,7 +298,11 @@ export function detectDialect(opts: { baseURL?: string; model?: string; protocol
   const hit = hostHit ?? modelHit;
 
   if (protocol === "anthropic") {
-    // 只有 Anthropic 自己的方言能在 Messages 接口上原样生效
+    // 原生强度档优先：DeepSeek / GLM 走 Anthropic 兼容网关时，
+    // 仍应保留它们自己的 reasoning_effort 三档，不能被协议强行改成
+    // 五/六档的预算方言（真实事故：deepseek-flash 菜单显示成国外五档）。
+    if (hit === "deepseek-thinking" || hit === "zhipu-thinking") return hit;
+    // Claude 官方或无法识别的模型：只有 Anthropic 自己的方言能在 Messages 接口上原样生效
     if (hit === "anthropic-effort" || hit === "anthropic-budget") return hit;
     return "anthropic-budget"; // Claude 兼容网关的通用写法：thinking.budget_tokens
   }
