@@ -74,6 +74,7 @@ export const CLIENT_SOURCES = [
   "core/state.ts",
   "core/dom.ts",
   "core/api.ts",
+  "core/viewport.ts",
   // 无业务 UI 原语
   "ui/safe-url.ts",
   "ui/dom.ts",
