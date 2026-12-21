@@ -69,13 +69,13 @@ docker compose build
 
 ```bash
 docker build \
-  --build-arg IMAGE_VERSION=0.10.0-beta.13 \
+  --build-arg IMAGE_VERSION=0.10.0-beta.14 \
   --build-arg GIT_COMMIT=<commit> \
   --build-arg BUILD_TIME=<ISO-8601> \
   --build-arg RELEASE_CHANNEL=beta \
-  -t registry.example.com/agentatlas:0.10.0-beta.13 .
-docker push registry.example.com/agentatlas:0.10.0-beta.13
-docker image inspect registry.example.com/agentatlas:0.10.0-beta.13 \
+  -t registry.example.com/agentatlas:0.10.0-beta.14 .
+docker push registry.example.com/agentatlas:0.10.0-beta.14
+docker image inspect registry.example.com/agentatlas:0.10.0-beta.14 \
   --format '{{index .RepoDigests 0}}'
 ```
 
