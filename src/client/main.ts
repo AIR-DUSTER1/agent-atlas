@@ -11,6 +11,7 @@
  */
 
 import { $, chatScroll, inputEl, sendBtn, setSidebarOpen, stopBtn, toggleTheme, updateThemeBtn, desktopBridge } from "./core/dom.js";
+import { installViewportHeightSync } from "./core/viewport.js";
 import { api, authFetch } from "./core/api.js";
 import { LS_SESSIONS, loadLocal, saveLocal, state } from "./core/state.js";
 import { formatBuildLabel, logBuildInfo } from "./core/build-info.js";
@@ -92,6 +93,8 @@ bindCompactAction(async () => {
  * ------------------------------------------------------------------------- */
 async function init(): Promise<void> {
   document.documentElement.dataset.appReady = "loading";
+  // 移动端可见视口同步必须在首屏布局前生效：底部工具栏/软键盘变化时 #app 跟着缩，输入区不被盖住
+  installViewportHeightSync();
   enhanceConfigFields();
   // M4 4.2 起 Vue 面板挂载在启动注水之后：动态补齐公共配置控件标记
   installConfigFieldHydration();

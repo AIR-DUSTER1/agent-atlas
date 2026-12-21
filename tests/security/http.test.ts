@@ -1,8 +1,8 @@
 /**
  * tests/security/http.test.ts — HTTP 边界攻击面（全部离线）
  * ============================================================
- * 覆盖：跨站 Origin 拒绝、malformed JSON 400、超限请求体 413（丢弃式排水后
- * 客户端仍能拿到状态码）、认证 Bearer 校验、静态目录穿越拒绝。
+ * 覆盖：跨站 Origin 拒绝、CDN 改写 Host 时同源页面放行与拒绝日志、malformed JSON 400、
+ * 超限请求体 413（丢弃式排水后客户端仍能拿到状态码）、认证 Bearer 校验、静态目录穿越拒绝。
  */
 import assert from "node:assert/strict";
 import { request } from "node:http";
@@ -12,15 +12,30 @@ import { startServer, type RunningServer } from "../helpers/server.js";
 
 let srv: RunningServer;
 let authSrv: RunningServer;
+// 默认实例 LOG_LEVEL=error 不刷请求日志；断言 origin_rejected（warn）需要一个 warn 级实例
+let logSrv: RunningServer;
 
 before(async () => {
   srv = await startServer();
   authSrv = await startServer({ AUTH_TOKEN: "test-secret", TRUST_PROXY: "1" });
+  logSrv = await startServer({ LOG_LEVEL: "warn" });
 });
 after(async () => {
   await srv?.stop();
   await authSrv?.stop();
+  await logSrv?.stop();
 });
+
+/** 等子进程 stdout 里出现匹配的日志行：日志经管道到达可能略晚于 HTTP 响应 */
+async function waitForLog(line: RunningServer, pattern: RegExp): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    const found = line.output().split("\n").find((item) => pattern.test(item));
+    if (found) return JSON.parse(found) as Record<string, unknown>;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail(`日志里没等到 ${pattern}：\n${line.output().slice(-2000)}`);
+}
 
 /** 裸 TCP：写入请求头（可声明超大 Content-Length）→ 读响应直到超时/EOF → 主动断开。
  *  不解析 chunked，只要拿到状态行与响应体片段即可断言。 */
@@ -79,6 +94,43 @@ test("页面响应头不再放行任意 inline script", async () => {
 test("跨站 POST 被拒（Origin 非本机）", async () => {
   const res = await rawPost(srv.base, "/api/sessions", { Origin: "http://evil.example" }, JSON.stringify({ kind: "agent" }));
   assert.equal(res.status, 403);
+});
+
+test("Sec-Fetch-Site: cross-site 即使 Origin 与 Host 一致也被拒", async () => {
+  const res = await rawPost(srv.base, "/api/sessions", { Origin: srv.base, "Sec-Fetch-Site": "cross-site" }, JSON.stringify({ kind: "agent" }));
+  assert.equal(res.status, 403);
+  assert.match(res.body, /拒绝跨站请求/);
+});
+
+test("CDN/反代改写 Host：同源页面的写请求凭 Sec-Fetch-Site: same-origin 过同源门禁", async () => {
+  // 线上实测（腾讯 EdgeOne）：回源 HOST 把 Host 改成源站地址，浏览器 Origin 仍是访问域名。
+  // 请求体故意用坏 JSON：过门禁后由后续校验回 400；若被同源校验截停则是 403。
+  const res = await rawPost(srv.base, "/api/sessions", {
+    Host: "origin-pool.example.net",
+    "X-Forwarded-Proto": "https",
+    Origin: "https://agent-atlas.xkaipro.com",
+    "Sec-Fetch-Site": "same-origin",
+  }, "{ not json");
+  assert.equal(res.status, 400);
+});
+
+test("same-site 兄弟子域：Origin 对不上服务地址仍被拒", async () => {
+  const res = await rawPost(srv.base, "/api/sessions", { Origin: "https://evil.example", "Sec-Fetch-Site": "same-site" }, "{ not json");
+  assert.equal(res.status, 403);
+  assert.match(res.body, /拒绝跨源请求/);
+});
+
+test("同源拒绝记 origin_rejected：日志给出期望源与实际 Origin，响应体不回显期望源", async () => {
+  const res = await rawPost(logSrv.base, "/api/sessions", { Origin: "http://evil.example" }, JSON.stringify({ kind: "agent" }));
+  assert.equal(res.status, 403);
+  assert.ok(!res.body.includes(logSrv.base), `响应体不应回显期望源：${res.body}`);
+  const fields = await waitForLog(logSrv, /"event":"origin_rejected"/);
+  assert.equal(fields.reason, "origin_mismatch");
+  assert.equal(fields.origin, "http://evil.example");
+  // 期望源 = 按 Host 反推；运维对比用户实际访问地址即可定位是哪一跳代理改了头
+  assert.equal(fields.expectedOrigin, logSrv.base);
+  assert.equal(fields.level, "warn");
+  assert.equal(typeof fields.requestId, "string");
 });
 
 test("malformed JSON → 400 中文错误", async () => {

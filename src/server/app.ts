@@ -27,7 +27,7 @@ import {
   adoptBearerIdentity, ensureDeviceIdentity, ensureDeviceSession, isAdminRequest,
   requireDeviceIdentity, userIdentityForRequest,
 } from "./security/device.js";
-import { applySecurityHeaders, checkSameOrigin, respondForbidden, respondUnauthorized } from "./middleware/http-guard.js";
+import { applySecurityHeaders, checkSameOrigin, originRejectFields, respondForbidden, respondUnauthorized } from "./middleware/http-guard.js";
 import { writeAudit } from "./audit.js";
 import { log, newRequestId } from "./logging.js";
 import { handleHealthz, handleReadyz } from "./health.js";
@@ -392,11 +392,17 @@ export function createApp(): Hono<AppEnv> {
   });
 
   // ── 5. 同源检查（仅 /api/*；登录页也必须只允许从本站发起）──
-  app.use("/api/*", rawGate((req, res) => {
+  app.use("/api/*", async (c, next) => {
+    const req = c.env.incoming;
     const originReject = checkSameOrigin(req);
-    if (originReject) { respondForbidden(req, res, originReject); return false; }
-    return true;
-  }));
+    if (originReject) {
+      // 期望源与实际 Origin 只进日志不回显：运维据此看出是哪一跳代理改了 Host / 漏传协议头
+      log("warn", "origin_rejected", { requestId: c.get("requestLog").requestId, ...originRejectFields(req) });
+      respondForbidden(req, c.env.outgoing, originReject);
+      return alreadySent();
+    }
+    await next();
+  });
 
   // ── 6. 设备身份：认证端点前解析身份，其余端点直接换静默会话 ──
   app.use("/api/*", rawGate((req, res, pathname) => {

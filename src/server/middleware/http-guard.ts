@@ -10,6 +10,10 @@
  * 设计立场：
  *  - 不引入 CSRF token：同源校验 + Bearer 已覆盖该面（计划规则 4 的
  *    「same-origin 或 bearer」满足其或分支），避免给零依赖前端再加一套令牌流转；
+ *  - 浏览器是否同源以它自己带的 Sec-Fetch-Site 为准，不用 Host 反推外部地址：
+ *    CDN / 反代多跳时 Host 常被改写成源站地址（腾讯 EdgeOne「回源 HOST」线上实测），
+ *    反推出的期望源永远对不上，正常用户的写请求会被整体 403；Host 比对只留给
+ *    不带该头的旧浏览器和非浏览器客户端；
  *  - 安全响应头一次性 setHeader（writeHead 会合并继承），对 HTML 也有 CSP；
  *  - 地图由同源静态图或原生瓦片渲染，不创建 iframe，也不需要放行外部脚本；
  *  - index.html 的首屏主题脚本与 import map 是静态内联脚本，使用精确 SHA-256 hash
@@ -24,13 +28,35 @@ function isIdempotent(method: string | undefined): boolean {
   return method === "GET" || method === "HEAD";
 }
 
+/** 浏览器自动附带的 Fetch Metadata 头：页面脚本读不到也改不了（Forbidden header name） */
+const FETCH_SITE_HEADER = "sec-fetch-site";
+
+/**
+ * 等价于加密传输的回源协议：浏览器侧对应的 Origin 协议都是 https。
+ * quic 是腾讯 EdgeOne 的取值（客户端走 HTTP/3 时回源记 quic 而不是 https，
+ * 见其「默认 HTTP 回源请求头」文档）；只认 https 会把 HTTP/3 浏览器当成明文 http。
+ */
+const SECURE_TRANSPORT_PROTO = /https|quic/i;
+
+const CROSS_SITE_REJECT_MSG = "拒绝跨站请求：该操作必须从 agentatlas 页面自身发起";
+const ORIGIN_MISMATCH_REJECT_MSG =
+  "拒绝跨源请求：Origin 与服务地址不一致（如从其它网页/代理发起；经 CDN 或反向代理访问时，代理需透传 Host 并携带 X-Forwarded-Proto）";
+
 /** 计算请求「应当来自」的合法 Origin：以 Host 头重建（服务端只关心自己对外地址） */
 function expectedOrigin(req: IncomingMessage): string {
   const host = req.headers.host ?? "";
   const forwardedProto = req.headers["x-forwarded-proto"];
-  // 仅信任首个 X-Forwarded-Proto（反代部署时 HTTPS 终止在前），否则按明文 HTTP
-  const proto = typeof forwardedProto === "string" && forwardedProto.includes("https") ? "https" : "http";
+  // 链上任一跳是加密传输（反代部署时 HTTPS 终止在前；EdgeOne 的 HTTP/3 回源记 quic）就按 https，
+  // 否则按明文 HTTP 反推
+  const proto = typeof forwardedProto === "string" && SECURE_TRANSPORT_PROTO.test(forwardedProto) ? "https" : "http";
   return `${proto}://${host}`;
+}
+
+/** 读 Sec-Fetch-Site（去首尾空白、大小写归一）；非浏览器客户端与明文 HTTP 页面没有这个头 → null */
+function fetchSiteOf(req: IncomingMessage): string | null {
+  const value = req.headers[FETCH_SITE_HEADER];
+  if (typeof value !== "string") return null;
+  return value.trim().toLowerCase() || null;
 }
 
 /**
@@ -38,21 +64,40 @@ function expectedOrigin(req: IncomingMessage): string {
  * 规则（依次判断）：
  *  1. 幂等方法放行；
  *  2. `Sec-Fetch-Site: cross-site` → 拒（无 Origin 的跨站表单也有这个头，ie 旧版除外）；
- *  3. 带 Origin 且 ≠ 期望源 → 拒（篡改同源请求的伪 Origin 关不掉 Sec-Fetch-Site）；
- *  4. 无 Sec-Fetch-Site 且无 Origin → 非浏览器客户端（curl/脚本/工具），放行，
+ *  3. `Sec-Fetch-Site: same-origin` → 放行：浏览器网络层断言「发起方与请求 URL 同源」，
+ *     页面伪造不了，比服务端用 Host 反推可靠（CDN/反代会改写 Host）；
+ *  4. 带 Origin 且 ≠ 期望源 → 拒：兜住不带 Fetch Metadata 的旧浏览器，以及 same-site
+ *     （兄弟子域）发起又对不上的请求（篡改同源请求的伪 Origin 关不掉 Sec-Fetch-Site）；
+ *  5. 无 Sec-Fetch-Site 且无 Origin → 非浏览器客户端（curl/脚本/工具），放行，
  *     交给 Bearer 认证层区分合法与非法（纯本地学习模式下由 Phase 0 读性边界兜底）。
  */
 export function checkSameOrigin(req: IncomingMessage): string | null {
   if (isIdempotent(req.method)) return null;
-  const fetchSite = req.headers["sec-fetch-site"];
-  if (typeof fetchSite === "string" && /^cross-site$/i.test(fetchSite.trim())) {
-    return "拒绝跨站请求：该操作必须从 agentatlas 页面自身发起";
-  }
+  const fetchSite = fetchSiteOf(req);
+  if (fetchSite === "cross-site") return CROSS_SITE_REJECT_MSG;
+  if (fetchSite === "same-origin") return null;
   const origin = req.headers.origin;
   if (typeof origin === "string" && origin && origin !== "null" && origin !== expectedOrigin(req)) {
-    return "拒绝跨源请求：Origin 与服务地址不一致（如从其它网页/代理发起）";
+    return ORIGIN_MISMATCH_REJECT_MSG;
   }
   return null;
+}
+
+/**
+ * 同源拒绝的日志字段：原因码、实际 Origin、服务端按 Host 反推的期望源。
+ * 只进日志不进响应——期望源可能是内网地址或 CDN 源站真实地址，回显等于泄露拓扑。
+ * 排查口径：期望源不是用户访问的地址 = 某一跳代理改写了 Host 或漏传 X-Forwarded-Proto。
+ */
+export function originRejectFields(req: IncomingMessage): Record<string, unknown> {
+  const origin = req.headers.origin;
+  const fetchSite = req.headers[FETCH_SITE_HEADER];
+  const fields: Record<string, unknown> = {
+    reason: fetchSiteOf(req) === "cross-site" ? "cross_site" : "origin_mismatch",
+    expectedOrigin: expectedOrigin(req),
+  };
+  if (typeof origin === "string") fields.origin = origin;
+  if (typeof fetchSite === "string") fields.fetchSite = fetchSite;
+  return fields;
 }
 
 /** 安全响应头的「值集合」集中在常量，便于 README/wiki 对照与 Electron 调整 */

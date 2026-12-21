@@ -21,6 +21,7 @@ description: "修改 agentatlas 的 HTTP 路由、SSE 事件、配置持久化�
 - 每轮结束必须发 `task_usage`，位置在最后一条 `usage` 之后、`done` 之前。
 - 新增 schema 必须向前迁移；未来版本 fail-closed；journal/checkpoint 坏行隔离。
 - 日志和指标不得记录 prompt、对话正文、Cookie、Authorization、Key 或高基数正文标签。
+- 同源校验以浏览器自带的 `Sec-Fetch-Site` 为准（`same-origin` 放行、`cross-site` 拒绝），`Host` 反推只兜旧浏览器；改判定必须同步 `tests/unit/http-guard.test.ts` 与 `tests/security/http.test.ts`，同时锁住「放行面不扩大」与「代理改写 Host 时可用」。
 
 ## 实施流程
 

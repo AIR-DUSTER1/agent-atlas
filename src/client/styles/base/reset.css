@@ -12,7 +12,14 @@ body {
   overflow: hidden;
 }
 
-#app { display: flex; height: 100vh; }
+/* 可见视口高度：移动端 100vh 是「大视口」（底部工具栏隐藏时的高度），工具栏展开或
+   软键盘弹出时 100vh 比可见区高，body overflow:hidden 会把输入区整个盖到屏幕外。
+   core/viewport.ts 运行时把 visualViewport.height 写进 --app-height；这里的 100vh 只是
+   脚本执行前的兜底（含旧浏览器）。 */
+:root {
+  --app-height: 100vh;
+}
+#app { display: flex; height: var(--app-height, 100vh); }
 
 /* 自定义滚动条（细窄深色，贴近桌面应用手感） */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
