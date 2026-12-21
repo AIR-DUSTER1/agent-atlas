@@ -46,6 +46,20 @@ Get-Process -Id <PID>
 - 429：认证失败限流；等待 `Retry-After`，检查来源 IP 和反代转发头。
 - `METRICS_TOKEN` 只能访问 `/metrics`，访问控制面 API 仍是 401。
 
+### 403「拒绝跨源请求：Origin 与服务地址不一致」
+
+页面能打开、列表能读（GET 不校验），但登录、创建对话等写操作全部失败并弹出这句话。
+原因：某一跳代理改写了 `Host`，或没带 `X-Forwarded-Proto`，服务端按 `Host` 反推出的
+「期望源」与浏览器实际访问地址对不上。
+
+- 现代浏览器（Chrome 76+ / Firefox 90+ / Safari 16.4+）以浏览器自带的 `Sec-Fetch-Site`
+  判定同源，不受代理改写 Host 影响；升级到包含该判定的版本即可。
+- 仍要让旧浏览器通过：让最外层代理透传原始 `Host` 并覆盖 `X-Forwarded-Proto`。
+  腾讯 EdgeOne 等 CDN 的回源 Host 保持「使用加速域名」，不要选源站域名或自定义；
+  自建 Nginx 见[安全与 TLS](security-and-tls.md)的配置。
+- 定位是哪一跳：看服务端日志 `origin_rejected`。`expectedOrigin` 是服务端按 `Host`
+  反推的地址，`origin` 是浏览器实际来源，两者不符说明代理改了请求头。
+
 ## 对话与 SSE
 
 ### 页面一直“加载中”

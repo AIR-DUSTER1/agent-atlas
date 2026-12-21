@@ -11,7 +11,7 @@
 | 会话 | HMAC-SHA256、进程 boot nonce、可注销、过期失效；会话按设备归属隔离 |
 | 失败限流 | IP 5 次 / 15 分钟，全局 100 次 / 15 分钟 |
 | 密钥落盘 | 文件配置与 PostgreSQL `user_settings` 中的供应商 API Key、MCP env 等使用 AES-256-GCM |
-| CSRF | 变更请求校验 Origin / `Sec-Fetch-Site` |
+| CSRF | 变更请求以浏览器自带的 `Sec-Fetch-Site` 为准（`cross-site` 拒绝、`same-origin` 放行，页面脚本无法伪造）；不带该头的旧浏览器回退为 Origin 与服务地址（`Host` + `X-Forwarded-Proto`）比对 |
 | CSP | 禁止任意 inline script，内联脚本使用 SHA-256 allowlist |
 | 路径 | 文件接口先 resolve，再做授权根与真实路径边界校验 |
 | 外部请求 | SSRF 防护、协议白名单、超时、熔断与资源队列 |
@@ -47,6 +47,7 @@ ports:
 公网只开放 443。代理必须：
 
 - 覆盖而不是盲目信任客户端传入的 `X-Forwarded-For` / `X-Forwarded-Proto`；
+- 透传原始 `Host`：CDN 的回源 Host 保持访问域名（腾讯 EdgeOne 的「回源 HOST」选「使用加速域名」，不要选源站域名或自定义）。现代浏览器靠 `Sec-Fetch-Site` 判定同源，不受 Host 被改写影响；只有不带该头的旧浏览器会落到 Origin 与服务地址的比对，对不上即 403 `拒绝跨源请求`；
 - 对 SSE 禁用缓冲和缓存；
 - 不记录 `Authorization`、`Cookie` 或请求正文；
 - 对 `/api/auth/session` 单独增加更严格的边缘限流；
