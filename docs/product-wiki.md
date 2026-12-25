@@ -73,6 +73,8 @@ npm run demo:1      # 内置示例
 
 Web 是主要使用界面；桌面端提供本地窗口体验；CLI 适合快速验证和脚本化运行。
 
+需要分发给他人安装时，在仓库根运行 `npm run pack:desktop` 生成 Windows 安装包。安装后的数据保存在 `%APPDATA%\agentatlas`，卸载不会删除，详见 [desktop.md](desktop.md)。
+
 ## 3. 工作台界面
 
 ### 3.1 左侧栏

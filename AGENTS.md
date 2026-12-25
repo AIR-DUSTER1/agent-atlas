@@ -20,7 +20,7 @@ agentatlas 是 LangGraph.js（TypeScript）实现的本地优先 Agent 工作台
 | HTTP、SSE、配置、持久化、认证、可观测性 | `$agentatlas-service-contract` | `.plans/development-docs/agent-orchestration.md`、`docs/security-and-tls.md` |
 | Web UI、HTML、CSS、设置页、可访问性、浏览器构建 | `$agentatlas-frontend` | `.plans/development-docs/engineering-standards.md` |
 | antdv-next 组件选型、表单重构、组件 API 查询、主题 token | `$antdv` | `.plans/development-docs/engineering-standards.md` §5.1 |
-| 版本、Docker、部署、备份恢复、生产发布 | `$agentatlas-release-ops` | `.plans/development-docs/versioning.md`、`docs/deployment.md` |
+| 版本、Docker、桌面安装包、部署、备份恢复、生产发布 | `$agentatlas-release-ops` | `.plans/development-docs/versioning.md`、`docs/deployment.md` |
 
 规则：
 
@@ -165,6 +165,8 @@ npm run test:vue
 > `tests/unit/test-inventory.test.ts` 的断言）。
 
 前端、部署或发布相关改动按 Skill 指引补充 E2E、审计、数据检查与镜像 smoke。存在阻断项时必须如实报告，不能用静态检查冒充运行验证。
+
+桌面安装包（`desktop/**`、`electron-builder.config.ts`、`scripts/build-runtime.ts`、`scripts/pack-desktop.ts`）CI 不覆盖：改动后必须在本机 Windows 执行 `npm run pack:desktop` 与 `npm run smoke:desktop -- --packaged`。
 
 ### 7.2 main 合并 CI 门禁
 

@@ -77,6 +77,14 @@ npm run web
 
 未配置可用供应商或 API Key 时，模型供应商列表保持为空，应用自动进入本地 mock。你仍然可以体验会话、流式输出、工具调用、执行流程和人工审批。
 
+### 桌面安装包
+
+```bash
+npm run pack:desktop   # 生成 dist/desktop/agentatlas-Setup-<版本>-x64.exe
+```
+
+安装包未签名，首次运行需在 Windows SmartScreen 里选择「更多信息 → 仍要运行」。会话与配置保存在 `%APPDATA%\agentatlas`，卸载不会删除；详见 [docs/desktop.md](docs/desktop.md)。
+
 ### 接入真实模型
 
 推荐在页面左下角进入 **设置 → 模型与供应商**，添加供应商和模型后再回到会话。
@@ -353,6 +361,9 @@ npm run browser:smoke   # 当前环境 Chrome 的多上下文、Cookie 隔离与
 npm run build:client    # Vite 构建浏览器产物并执行 CSP/资产自检
 npm run build:desktop   # 构建 Electron 主进程、启动原语与 preload
 npm run desktop         # 启动桌面端；自动处理端口冲突与退出清理
+npm run build:runtime   # 把服务端预编译成安装包用的 JS，并做一次真实启动自检
+npm run pack:desktop    # 生成 Windows 安装包（NSIS x64，未签名）
+npm run smoke:desktop   # 桌面端真实启动验收；加 -- --packaged 验收安装包
 npm run audit:prod      # 检查生产依赖高危漏洞
 npm run data:check      # 校验配置、journal、checkpoint 与备份
 npm run version:check   # 校验产品版本、构建身份与文档是否漂移

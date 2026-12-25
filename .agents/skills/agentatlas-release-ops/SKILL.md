@@ -33,6 +33,7 @@ GitHub CI；排查局部失败时可单独运行门禁命令，但**不能替代
 ## 按需深入（渐进式披露）
 
 - 排查单个门禁失败 / 准备交付证据清单 → `references/ci-evidence.md`。
+- 生成或验收 Windows 桌面安装包 → `references/desktop-installer.md`。
 - 版本递增细则与镜像发布流程以 `.plans/development-docs/versioning.md`、
   `docs/deployment.md`、`docs/production-checklist.md` 为权威。
 
