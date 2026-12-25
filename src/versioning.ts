@@ -8,11 +8,23 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const BUILD_INFO_RELATIVE_PATH = join("src", "server", "public", "build-info.json");
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * build-info.json 在源码树里是 <代码根>/src/server/public/；桌面安装包把同一棵树预编译到
+ * <代码根>/runtime/（scripts/build-runtime.ts），相对本文件的层级不变。所以运行时必须按
+ * 「本文件旁的 server/public」定位，不能写死 src/。显式传入其他 root（测试夹具、巡检目录）
+ * 时仍按源码树布局解析。
+ */
+export function resolveBuildInfoFile(root: string = PROJECT_ROOT): string {
+  if (resolve(root) === resolve(PROJECT_ROOT)) return join(MODULE_DIR, "server", "public", "build-info.json");
+  return join(root, BUILD_INFO_RELATIVE_PATH);
+}
 
 export const BUILD_CHANNELS = ["dev", "alpha", "beta", "rc", "stable"] as const;
 export type BuildChannel = (typeof BUILD_CHANNELS)[number];
@@ -220,7 +232,7 @@ export async function writeBuildInfo(root: string, info: BuildInfo): Promise<voi
 }
 
 export async function readBuildInfoFile(root = PROJECT_ROOT): Promise<BuildInfo> {
-  const target = join(root, BUILD_INFO_RELATIVE_PATH);
+  const target = resolveBuildInfoFile(root);
   const info = validateBuildInfo(JSON.parse(await readFile(target, "utf8")) as unknown);
   const version = await readPackageVersion(root);
   if (info.version !== version) {
@@ -230,7 +242,7 @@ export async function readBuildInfoFile(root = PROJECT_ROOT): Promise<BuildInfo>
 }
 
 export function readRuntimeBuildInfo(root = PROJECT_ROOT): BuildInfo {
-  const target = join(root, BUILD_INFO_RELATIVE_PATH);
+  const target = resolveBuildInfoFile(root);
   if (!existsSync(target)) throw new Error("缺少 build-info.json，请先运行 npm run build:client");
   const info = validateBuildInfo(JSON.parse(readFileSync(target, "utf8")) as unknown);
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version?: unknown };

@@ -107,15 +107,27 @@ async function auditOutput(): Promise<void> {
   if (problems.length) throw new Error(`runtime/ 产物自检失败：\n- ${problems.join("\n- ")}`);
 }
 
+/** 在自动化端口段里找一个空闲端口；随机起点偶尔撞上占用，最多换 10 次起点。 */
 function findFreePort(): Promise<number> {
-  const start = BOOT_PORT_BASE + Math.floor(Math.random() * BOOT_PORT_SPAN);
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once("error", reject);
-    probe.listen({ port: start, host: "127.0.0.1", exclusive: true }, () => {
-      probe.close(() => resolve(start));
+  const tryPort = (port: number): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const probe = net.createServer();
+      probe.once("error", reject);
+      probe.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
+        probe.close(() => resolve(port));
+      });
     });
-  });
+  return (async () => {
+    let port = BOOT_PORT_BASE + Math.floor(Math.random() * BOOT_PORT_SPAN);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      try {
+        return await tryPort(port);
+      } catch {
+        port = BOOT_PORT_BASE + ((port - BOOT_PORT_BASE + 17) % BOOT_PORT_SPAN);
+      }
+    }
+    throw new Error(`端口 ${BOOT_PORT_BASE}-${BOOT_PORT_BASE + BOOT_PORT_SPAN} 内找不到空闲端口`);
+  })();
 }
 
 async function stopTree(child: ChildProcess): Promise<void> {
