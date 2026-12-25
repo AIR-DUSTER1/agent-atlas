@@ -11,6 +11,8 @@
  * 构建：`npm run build:desktop` 把源码编译到 desktop/build/
  * （主进程 .js（ESM）、preload 必须 .cjs —— sandbox 下 preload 只支持 CJS）。
  * 运行：`npm run desktop`（会先跑 predesktop 构建）。
+ * 安装包：`npm run pack:desktop` 生成 NSIS 安装包；包内代码只读，状态落在用户数据目录
+ * （两种布局的差异全部收在 paths.ts，这里不判断路径）。
  * 参数：DESKTOP_PORT 覆盖首选端口；DESKTOP_DEVTOOLS=1 打开 DevTools。
  */
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
@@ -18,10 +20,19 @@ import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findAvailableDesktopPort, loadUrlWithRetry, waitForServer } from "./startup.js";
+import { resolveDesktopLayout } from "./paths.js";
+import { DESKTOP_APP_ID } from "./app-identity.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-/** 编译产物在 desktop/build/，仓库根要再上一层 */
-const APP_ROOT = path.join(MODULE_DIR, "..", "..");
+/** 运行布局：开发态经 tsx 跑仓库源码；安装包直接跑只读 app.asar 里的预编译 runtime。 */
+const LAYOUT = resolveDesktopLayout({
+  isPackaged: app.isPackaged,
+  appPath: app.getAppPath(),
+  moduleDir: MODULE_DIR,
+  userData: app.getPath("userData"),
+});
+// Windows 按 AppUserModelID 归属任务栏分组与通知：必须与安装包写进快捷方式的 appId 一致
+if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId(DESKTOP_APP_ID);
 const PREFERRED_PORT = process.env.DESKTOP_PORT?.trim() ? Number(process.env.DESKTOP_PORT) : 3123;
 const READY_TIMEOUT_MS = 90_000;
 
@@ -58,20 +69,21 @@ function relay(stream: NodeJS.ReadableStream, tag: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// 服务子进程：启动现有 node 服务（tsx 无需预编译）
+// 服务子进程：开发态经 tsx 跑 TS 源码；安装包直接跑预编译 JS
 // ---------------------------------------------------------------------------
 function startServer(): ChildProcess {
-  // 直接用 Electron 自带 Node 运行 tsx，避免 npx→cmd→tsx→node 多层进程树；
+  // 直接用 Electron 自带 Node 启动服务，避免 npx→cmd→tsx→node 多层进程树；
   // 少一层壳就少一类孤儿，也让 Ctrl+C / 崩溃后的端口回收更快。
-  const tsxCli = path.join(APP_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+  // 启动参数、工作目录与状态目录由 paths.ts 按发行形态给出。
   serverStartupError = null;
-  const child = spawn(process.execPath, [tsxCli, "src/server/index.ts"], {
-    cwd: APP_ROOT,
+  const child = spawn(process.execPath, LAYOUT.serverArgs, {
+    cwd: LAYOUT.cwd,
     windowsHide: true,
     // HOST 强制收缩到 loopback：桌面端窗口永远只连本机服务，
     // 即使用户外部环境变量设了 HOST=0.0.0.0 也不会把接口暴露到局域网
     env: {
       ...process.env,
+      ...LAYOUT.env,
       PORT: String(serverPort),
       HOST: "127.0.0.1",
       ELECTRON: "1",
@@ -96,7 +108,7 @@ function startServer(): ChildProcess {
     const message =
       `Web 服务进程意外退出（${reason}）。\n` +
       `当前桌面端口：${serverPort}。\n` +
-      "常见原因：.env/tsconfig 缺失、tsx 未安装或服务启动校验失败。\n" +
+      "常见原因：运行文件缺失、依赖未装全或服务启动校验失败。\n" +
       "可查看终端中的 [server:err] 日志，或设置 DESKTOP_PORT 后重试。";
     if (win && !win.isDestroyed()) {
       quitWithError("桌面端服务已退出", message);
