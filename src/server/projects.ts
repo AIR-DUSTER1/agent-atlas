@@ -10,13 +10,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { resolve, basename, join } from "node:path";
-import { PROJECT_ROOT, authorizeRoot, unauthorizeRoot } from "./files.js";
+import { authorizeRoot, unauthorizeRoot } from "./files.js";
+import { settingFile } from "../state-paths.js";
 import { readConfig, mergeConfig } from "./config-store.js";
 import { isPostgresBackend, withUserTransaction } from "./persistence/postgres.js";
 import { runWithUserContext, userContextOrLocal } from "./middleware/user-context.js";
 
 const run = promisify(execFile);
-const CLOUD_DIR = join(PROJECT_ROOT, ".setting", "cloud");
+const CLOUD_DIR = settingFile("cloud");
 const MAX_PROJECTS = 12;
 
 export interface Project {

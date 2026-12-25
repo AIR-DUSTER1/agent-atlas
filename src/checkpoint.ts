@@ -27,8 +27,8 @@
  * 子 Agent（subagent.ts）一次性执行也不落盘，避免委派刷屏日志文件。
  */
 import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
+import { settingFile } from "./state-paths.js";
 import { MemorySaver, type Checkpoint, type CheckpointMetadata } from "@langchain/langgraph";
 import type { RunnableConfig } from "@langchain/core/runnables";
 import { log } from "./server/logging.js";
@@ -50,13 +50,8 @@ export const CHECKPOINT_SCHEMA_VERSION = 1;
 
 // 测试钩子：CHECKPOINT_FILE 指向临时文件（模式照抄 session-store 的 SESSIONS_FILE），
 // 避免测试把检查点写进开发者真实的 .setting/ 目录。
-// 注意：本文件在 src/ 顶层，只回退一层到仓库根（session-store 在 src/server/ 回退两层）。
-const DEFAULT_FILE = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  ".setting",
-  "checkpoints.ndjson"
-);
+// 默认位置经 state-paths 解析：安装包把状态根重定向到用户数据目录。
+const DEFAULT_FILE = settingFile("checkpoints.ndjson");
 
 type CkptLine = {
   type: "ckpt";

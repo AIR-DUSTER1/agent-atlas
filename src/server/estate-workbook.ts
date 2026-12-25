@@ -8,13 +8,12 @@
  */
 import { randomUUID } from "node:crypto";
 import { promises as fsp } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { settingFile } from "../state-paths.js";
 import { writeSimpleXlsx, type XlsxCellValue, type XlsxHyperlink } from "./xlsx-lite.js";
 import { buildListingUrl } from "../shared/estate-listing-url.js";
 
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_EXPORT_DIR = join(MODULE_DIR, "..", "..", ".setting", "estate-exports");
+const DEFAULT_EXPORT_DIR = settingFile("estate-exports");
 const EXPORT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_TEXT_LENGTH = 500;
 const MAX_REASON_LENGTH = 1_000;

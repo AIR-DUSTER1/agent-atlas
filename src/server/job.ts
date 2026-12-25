@@ -6,7 +6,7 @@
  */
 import { promises as fsp } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { settingFile } from "../state-paths.js";
 import { readConfig, mergeConfig } from "./config-store.js";
 import { JOB_EMBEDDED_VIEW } from "./browser-runtime.js";
 import { writeJobHtmlReport } from "./job-html.js";
@@ -22,9 +22,8 @@ import {
 import { writeAudit } from "./audit.js";
 import { recordDependency } from "./observability/dependency-status.js";
 
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 /** 本地默认目录；容器通过 JOB_DATA_DIR 指向持久化 /data 卷。 */
-const FALLBACK_DATA_DIR = join(MODULE_DIR, "..", "..", ".setting", "job-data");
+const FALLBACK_DATA_DIR = settingFile("job-data");
 const DEFAULT_DATA_DIR = resolve(process.env.JOB_DATA_DIR?.trim() || FALLBACK_DATA_DIR);
 const MAX_RESULT_CHARS = 26_000;
 const MAX_MANIFEST_BYTES = 20_000_000;

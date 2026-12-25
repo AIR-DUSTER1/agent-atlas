@@ -21,16 +21,14 @@
  *   LOCK_STALE_MS 时间戳判定接管，不能只依赖 unlink。
  */
 import { open, readFile, rename, writeFile, unlink, stat, copyFile, appendFile } from "node:fs/promises";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { stateFile } from "../state-paths.js";
 import { log } from "./logging.js";
 import { SecretDecryptionError, hasDataKey, hasPlaintextSecrets, hasSealedSecrets, sealSensitiveConfig, unsealSensitiveConfig } from "./security/config-crypto.js";
 import { secureFilePermissions } from "./security/file-permissions.js";
 
 // 测试钩子：e2e 用临时配置文件（tests/helpers 注入 WEB_CONFIG_FILE），
 // 避免测试读写开发者真实的 .web-config.json（含真实供应商 Key）。
-export const SETTINGS_FILE = process.env.WEB_CONFIG_FILE
-  || join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".web-config.json");
+export const SETTINGS_FILE = process.env.WEB_CONFIG_FILE || stateFile(".web-config.json");
 
 const BAK_FILE = SETTINGS_FILE + ".bak";
 const TMP_FILE = SETTINGS_FILE + ".tmp";

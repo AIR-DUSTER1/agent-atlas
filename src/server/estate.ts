@@ -25,7 +25,7 @@ import { runControlled } from "./subprocess.js";
 import { promises as fsp, createReadStream, existsSync, statSync, type Dirent } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { settingFile } from "../state-paths.js";
 import { homedir } from "node:os";
 import { readConfig, mergeConfig } from "./config-store.js";
 import { safeFetch } from "./safe-fetch.js";
@@ -54,12 +54,11 @@ const BEIKE_NETWORK_COOLDOWN_MS = 10_000;
 // ---------------------------------------------------------------------------
 // 常量（限量即上限）
 // ---------------------------------------------------------------------------
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
 /** 自装目录默认为项目内 .setting/beike；容器应覆盖到 /data 等持久化可写目录。 */
 export function resolveBeikeInstallDir(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.BEIKE_INSTALL_DIR?.trim();
-  return configured ? resolve(configured) : resolve(MODULE_DIR, "..", "..", ".setting", "beike");
+  return configured ? resolve(configured) : settingFile("beike");
 }
 
 const BEIKE_USER_SCOPE_HASH_CHARS = 32;

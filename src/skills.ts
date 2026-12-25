@@ -22,16 +22,14 @@
 
 import { promises as fsp } from "node:fs";
 import { join, basename, dirname, extname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { settingFile } from "./state-paths.js";
 import { log } from "./server/logging.js";
 
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 /**
- * 技能目录：项目根/.setting/skills（与 memories / checkpoints 同一处，已 gitignore）。
- * 注意层数：本文件在 src/ 顶层，所以回退**两层**到仓库根
- * （checkpoint.ts 踩过「多退/少退一层」的坑，见 wiki §7.3）。
+ * 技能目录：状态根/.setting/skills（与 memories / checkpoints 同一处，已 gitignore）；
+ * 安装包的状态根在用户数据目录，层数与重定向统一由 state-paths 解析。
  */
-export const SKILLS_DIR = process.env.SKILLS_DIR || join(MODULE_DIR, "..", ".setting", "skills");
+export const SKILLS_DIR = process.env.SKILLS_DIR || settingFile("skills");
 
 /** 单技能正文进上下文的字符上限（超出截断并标注） */
 const MAX_SKILL_CHARS = 4_000;

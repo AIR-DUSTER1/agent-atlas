@@ -37,15 +37,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { mergeConfig, readConfig } from "./config-store.js";
-import { PROJECT_ROOT } from "./files.js";
+import { settingFile } from "../state-paths.js";
 import { writeAudit } from "./audit.js";
 import { config } from "../config.js";
 import type { AgentEvent } from "./events.js";
 
 const run = promisify(execFile);
-const AGENTS_DIR = join(PROJECT_ROOT, ".setting", "agents");
+const AGENTS_DIR = settingFile("agents");
 const RUN_TIMEOUT_MS = 180_000;
 const MAX_AGENTS = 12;
 /** 单轮执行转发的 stdout 累计上限：防外部 Agent 刷屏把浏览器事件流冲爆 */

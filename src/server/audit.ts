@@ -9,12 +9,12 @@
 import { createHash } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { PROJECT_ROOT } from "./files.js";
+import { settingFile } from "../state-paths.js";
 import { log } from "./logging.js";
 import { incCounter } from "./observability/metrics.js";
 import { secureFilePermissions } from "./security/file-permissions.js";
 
-const AUDIT_FILE = process.env.AUDIT_FILE || join(PROJECT_ROOT, ".setting", "audit.ndjson");
+const AUDIT_FILE = process.env.AUDIT_FILE || settingFile("audit.ndjson");
 const AUDIT_ARCHIVE_MANIFEST = join(dirname(AUDIT_FILE), "audit-archives.json");
 const DEFAULT_MAX_BYTES = 10_000_000;
 const DEFAULT_KEEP_DAYS = 30;

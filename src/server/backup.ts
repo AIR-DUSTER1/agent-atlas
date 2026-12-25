@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { PROJECT_ROOT } from "./files.js";
+import { settingFile } from "../state-paths.js";
 import { journalPath, flushJournal, JOURNAL_SCHEMA_VERSION } from "./session-store.js";
 import { checkpointFilePath, flushCheckpointLog, CHECKPOINT_SCHEMA_VERSION } from "../checkpoint.js";
 import { memoriesFilePath, memoryStoreDir, flushMemoryUsage } from "../memory-store.js";
@@ -24,7 +24,7 @@ import { auditArchivePaths, auditFilePath, flushAudit, writeAudit } from "./audi
 import { log } from "./logging.js";
 import { secureFilePermissions } from "./security/file-permissions.js";
 
-const DEFAULT_BACKUP_DIR = join(PROJECT_ROOT, ".setting", "backups");
+const DEFAULT_BACKUP_DIR = settingFile("backups");
 export function backupRoot(): string {
   return process.env.BACKUP_DIR || DEFAULT_BACKUP_DIR;
 }

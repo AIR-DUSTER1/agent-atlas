@@ -39,6 +39,7 @@ import { readBody, respondBadRequest, BodyTooLargeError } from "./middleware/htt
 import { serveStatic } from "./static.js";
 import { handleHealthz, handleReadyz } from "./health.js";
 import { lifecycle } from "./lifecycle.js";
+import { ensureDefaultWorkspace } from "./files.js";
 import { startParentWatchdog } from "./parent-watchdog.js";
 import { auditFilePath, flushAudit, writeAudit } from "./audit.js";
 import { flushJournal, journalPath } from "./session-store.js";
@@ -165,6 +166,7 @@ try {
     apiKey: hasConfiguredModelProvider() ? "configured" : "",
     dataFiles: [SETTINGS_FILE, journalPath(), checkpointFilePath(), memoryStoreDir(), auditFilePath()],
   });
+  await ensureDefaultWorkspace();
   await loadProjects();
   await loadExternalAgents();
   await loadRag();

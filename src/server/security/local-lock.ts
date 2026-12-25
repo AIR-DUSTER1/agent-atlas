@@ -11,14 +11,13 @@
  *  - 忘记密码走 CLI 解锁（scripts/clear-local-lock.ts），依赖本机文件权限。
  */
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
 import { hashPassword, verifyPassword } from "./password.js";
+import { settingFile } from "../../state-paths.js";
 import { secureFilePermissions } from "./file-permissions.js";
 import { log } from "../logging.js";
 
-const LOCAL_LOCK_FILE = process.env.LOCAL_LOCK_FILE
-  || join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".setting", "local-user.json");
+const LOCAL_LOCK_FILE = process.env.LOCAL_LOCK_FILE || settingFile("local-user.json");
 
 export interface LocalLockState {
   passwordHash: string;

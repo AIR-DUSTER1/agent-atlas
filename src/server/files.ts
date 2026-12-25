@@ -19,13 +19,23 @@
  */
 import { promises as fsp } from "node:fs";
 import { join, resolve, basename, dirname, sep, relative, extname } from "node:path";
+import { workspaceRoot } from "../state-paths.js";
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { userContextOrLocal } from "./middleware/user-context.js";
 
-const PROJECT_ROOT = resolve(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+// 默认工作区根（项目文件夹）：开发态为仓库根；状态根被重定向后（安装包）是
+// <状态根>/workspace，避免把只读的应用目录当项目。层数与重定向由 state-paths 解析。
+const PROJECT_ROOT = workspaceRoot();
 export { PROJECT_ROOT };
 export const SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", ".setting", ".playwright-mcp"]);
+
+/**
+ * 确保默认工作区存在：安装包的 <状态根>/workspace 在用户数据目录，首次启动才创建；
+ * 开发态是仓库根，调用即空操作。创建失败说明状态根不可写，交给启动流程直接报错。
+ */
+export async function ensureDefaultWorkspace(): Promise<void> {
+  await fsp.mkdir(PROJECT_ROOT, { recursive: true });
+}
 const MAX_LIST_ENTRIES = 2000;
 const MAX_READ_CHARS = 300_000;    // /api/fs/read 单文件上限
 const MAX_UPLOAD_CHARS = 400_000;  // 上传单文件上限（字符）

@@ -6,11 +6,10 @@
  */
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { settingFile } from "../../state-paths.js";
 
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_STORE_DIR = join(MODULE_DIR, "..", "..", "..", ".setting", "memory-store");
-export const DEFAULT_LEGACY_FILE = join(MODULE_DIR, "..", "..", "..", ".setting", "memories.json");
+export const DEFAULT_STORE_DIR = settingFile("memory-store");
+export const DEFAULT_LEGACY_FILE = settingFile("memories.json");
 
 export function resolveMemoryStoreDir(): string {
   if (process.env.MEMORY_STORE_DIR?.trim()) return resolve(process.env.MEMORY_STORE_DIR.trim());

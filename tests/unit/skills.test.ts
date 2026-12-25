@@ -35,13 +35,13 @@ async function writeSkill(filename: string, content: string): Promise<void> {
   resetSkillsCache();
 }
 
-test("技能目录可被环境变量覆盖（测试隔离）；默认路径从 src/ 回退一层到仓库根", async () => {
+test("技能目录可被环境变量覆盖（测试隔离）；默认路径经 state-paths 落到状态根", async () => {
   // 本测试全程用 SKILLS_DIR 指向临时目录（避免碰开发者真实技能）：
   assert.equal(SKILLS_DIR, skillsDir, "测试期间必须用隔离目录");
-  // 默认路径的正确性由源码断言守护 —— 层数写错会让技能文件写到 src/.setting/
-  // 这类「服务照常工作但文件悄悄换位置」的坑（checkpoint.ts 踩过，见 wiki §7.3）
+  // 默认路径不再手拼层数，统一走 state-paths：仓库根回退与安装包重定向
+  // 由 tests/unit/state-paths.test.ts 守护，这里只防止有人改回手写 ".setting"。
   const src = await readFile(new URL("../../src/skills.ts", import.meta.url), "utf8");
-  assert.match(src, /join\(MODULE_DIR, "\.\.", "\.setting", "skills"\)/);
+  assert.match(src, /process\.env\.SKILLS_DIR \|\| settingFile\("skills"\)/);
 });
 
 test("frontmatter 解析：name / description / triggers", async () => {

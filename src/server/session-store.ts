@@ -33,8 +33,7 @@
  */
 import { writeFile, rename, appendFile, stat } from "node:fs/promises";
 import { ensureNdjsonSchemaHeader, inspectNdjson, latestNdjsonHealth, type NdjsonHealthReport } from "./persistence/ndjson-health.js";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { settingFile } from "../state-paths.js";
 import { profileIdForKind, type AgentProfileId } from "../agent/profile.js";
 import { isPermissionMode, type PermissionMode } from "../agent/permission.js";
 import { log } from "./logging.js";
@@ -45,8 +44,7 @@ import { isPostgresBackend, withUserTransaction } from "./persistence/postgres.j
 // 避免跑测试把假会话写进开发者真实的 .setting/sessions.ndjson。
 // 用函数而非常量：resetJournalStore 换 env 后要能重新绑定文件。
 function resolveJournalFile(): string {
-  return process.env.SESSIONS_FILE
-    || join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".setting", "sessions.ndjson");
+  return process.env.SESSIONS_FILE || settingFile("sessions.ndjson");
 }
 let JOURNAL_FILE = resolveJournalFile();
 /** journal 大小上限：超过触发 compact（按当前在内存的会话快照重写） */

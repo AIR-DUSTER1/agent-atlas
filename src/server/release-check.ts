@@ -13,6 +13,7 @@ import { access, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { settingFileUnder } from "../state-paths.js";
 import {
   assertWritableDirectories,
   productionEnvironmentChecks,
@@ -118,11 +119,11 @@ async function isExecutable(path: string): Promise<boolean> {
 
 function dataFiles(root: string, env: NodeJS.ProcessEnv): string[] {
   return [
-    env.WEB_CONFIG_FILE || join(root, ".setting", "web-config.json"),
-    env.SESSIONS_FILE || join(root, ".setting", "sessions.ndjson"),
-    env.CHECKPOINT_FILE || join(root, ".setting", "checkpoints.ndjson"),
-    env.MEMORY_STORE_DIR || (env.MEMORIES_FILE ? join(dirname(env.MEMORIES_FILE), "memory-store") : join(root, ".setting", "memory-store")),
-    env.AUDIT_FILE || join(root, ".setting", "audit.ndjson"),
+    env.WEB_CONFIG_FILE || settingFileUnder(root, "web-config.json"),
+    env.SESSIONS_FILE || settingFileUnder(root, "sessions.ndjson"),
+    env.CHECKPOINT_FILE || settingFileUnder(root, "checkpoints.ndjson"),
+    env.MEMORY_STORE_DIR || (env.MEMORIES_FILE ? join(dirname(env.MEMORIES_FILE), "memory-store") : settingFileUnder(root, "memory-store")),
+    env.AUDIT_FILE || settingFileUnder(root, "audit.ndjson"),
   ];
 }
 
